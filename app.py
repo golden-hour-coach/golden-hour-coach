@@ -323,6 +323,30 @@ def agent_call(days):
     return {"decision": decision, "headline": headline, "detail": detail.strip(),
             "limiting_factor": weak, "better_day": better}
 
+def agent_memory(today):
+    """Read the agent's own journal back: how today compares with the last
+    evening it logged, and the best evening it remembers. Home location
+    only — a visitor's place is never compared with the home journal."""
+    rows = [r for r in history(60)
+            if isinstance(r.get("date"), str) and isinstance(r.get("score"), (int, float))
+            and r["date"] < today["date"]]
+    if not rows:
+        return {"entries": 0, "previous": None, "best": None, "go_evenings": 0,
+                "summary": "No earlier evenings in my journal yet — today will be the first I remember."}
+    prev = max(rows, key=lambda r: r["date"])
+    best = max(rows, key=lambda r: r["score"])
+    delta = today["score"] - round(prev["score"])
+    trend = (f"{delta:+d} vs {prev['date'][5:]} ({round(prev['score'])}/100)"
+             if delta else f"level with {prev['date'][5:]} ({round(prev['score'])}/100)")
+    go = sum(1 for r in rows if r["score"] >= 60)
+    summary = (f"Today is {trend}. Best evening I remember: {best['date'][5:]} "
+               f"at {round(best['score'])}/100 · {go} GO evening{'s' if go != 1 else ''} "
+               f"in {len(rows)} journal entr{'ies' if len(rows) != 1 else 'y'}.")
+    return {"entries": len(rows),
+            "previous": {"date": prev["date"], "score": round(prev["score"]), "delta": delta},
+            "best": {"date": best["date"], "score": round(best["score"])},
+            "go_evenings": go, "summary": summary}
+
 def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
     w, aqi, cached_at = fetch_all(lat, lon, tz_name)
     tz = tzinfo_for(tz_name, tz_offset)
@@ -332,7 +356,9 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
         d["advice"] = advice(d)
         d["photo_tips"] = photo_tips(d)
     best = max(days, key=lambda d: d["score"])
+    home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
+            "memory": agent_memory(today) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
             "location": {"label": label, "timezone": tz_name,
                          "mode": "home" if (lat, lon, tz_name) == (LAT, LON, TZ_NAME) else "visitor"},
@@ -440,8 +466,9 @@ def history(limit=14):
     except FileNotFoundError:
         pass
     seen = {}
-    for r in rows:  # last entry per date wins
-        seen[r.get("date")] = r
+    for r in rows:  # last entry per date wins; skip malformed rows
+        if isinstance(r.get("date"), str):
+            seen[r["date"]] = r
     return [seen[k] for k in sorted(seen)[-limit:]][::-1]
 
 def box_files():
@@ -561,7 +588,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card call" id="callcard" style="display:none">
  <div class="pill" id="decision"></div>
  <div><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
- <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div></div>
+ <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
+ <div class="muted" id="memory" style="margin-top:6px"></div></div>
 </div>
 
 <div class="card hero">
@@ -715,6 +743,7 @@ async function load(){
    $('decision').className='pill'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
    $('callhead').textContent=c.headline;
    $('calldetail').textContent=c.detail;}
+  $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
   $('locstatus').textContent='Showing '+(j.location?j.location.label:'demo location')+
    (j.location?' ('+j.location.timezone+')':'')+' · data '+j.data_age_minutes+' min old'+
    (VISITOR?' · not stored':'');
