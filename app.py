@@ -402,6 +402,58 @@ def photo_tips(t):
                     "in under a minute near sunset.")
     return tips[:4]
 
+def kit_list(t):
+    """Tonight's packing list, derived from the same forecast: what to
+    bring so the ride out — and the dark ride home — goes smoothly.
+    Empty on a stay-home evening: the window version needs no kit."""
+    if t["score"] < 40:
+        return []
+    kit = []
+    def add(icon, item, why, essential=False):
+        kit.append({"icon": icon, "item": item, "why": why,
+                    "essential": essential})
+    add("🔦", "Bike lights, charged",
+        f"you ride home after the {t['sunset']} sunset, in the dark", True)
+    feels = t["feels_like_c"]
+    if feels is not None and feels < 5:
+        add("🧥", "Insulated jacket + gloves",
+            f"feels like {feels}°C at sunset, colder standing still", True)
+    elif feels is not None and feels < 12:
+        add("🧥", "Warm layer",
+            f"feels like {feels}°C, and you'll be standing still", True)
+    elif feels is not None and feels < 20:
+        add("👕", "Light extra layer",
+            f"feels like {feels}°C once the sun drops")
+    if feels is not None and feels >= 24:
+        add("💧", "Water bottle", f"feels like {feels}°C on the ride out", True)
+    elif t["spot"]["ride_minutes"] >= 30:
+        add("💧", "Water bottle",
+            f"{t['spot']['ride_minutes']} min each way")
+    if t["rain_probability"] >= 40:
+        add("☔", "Waterproof shell",
+            f"rain chance {t['rain_probability']}% around sunset", True)
+    elif t["rain_probability"] >= 20:
+        add("☂️", "Compact umbrella",
+            f"rain chance {t['rain_probability']}% — just in case")
+    if t["wind_kmh"] >= 25:
+        add("🌬️", "Windbreaker, nothing loose",
+            f"wind {t['wind_kmh']} km/h will flap and chill", True)
+    if t["us_aqi"] is not None and t["us_aqi"] > 150:
+        add("😷", "Mask", f"US AQI {t['us_aqi']} ({t['aqi_label']})", True)
+    elif t["us_aqi"] is not None and t["us_aqi"] > 100:
+        add("😷", "Mask if you're sensitive",
+            f"US AQI {t['us_aqi']} ({t['aqi_label']})")
+    if t["visibility_km"] < 5:
+        add("🦺", "Reflective vest",
+            f"visibility only {t['visibility_km']} km for the ride home", True)
+    if t["score"] >= 75:
+        add("📷", "Mini tripod",
+            "a strong sky deserves a steady timelapse")
+    if t["rain_probability"] >= 20:
+        add("🧽", "Lens cloth", "drops on the lens ruin the shot")
+    kit.sort(key=lambda k: not k["essential"])
+    return kit[:6]
+
 PART_MAX = {"mid_high_cloud": 35, "low_cloud": 25, "clear_west": 20,
             "visibility": 15, "trend": 5}
 PART_WHY = {
@@ -475,6 +527,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     for d in days:
         d["advice"] = advice(d)
         d["photo_tips"] = photo_tips(d)
+        d["kit"] = kit_list(d)
     best = max(days, key=lambda d: d["score"])
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
@@ -707,6 +760,15 @@ a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
 .plan li{display:flex;gap:14px;align-items:baseline;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.16)}
 .plan li:last-child{border-bottom:0}
 .plan time{font-weight:800;font-variant-numeric:tabular-nums;min-width:52px}
+.kit{margin:4px 0 14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
+.kitgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+@media(max-width:640px){.kitgrid{grid-template-columns:1fr}}
+.kititem{display:flex;gap:10px;align-items:flex-start;background:rgba(0,0,0,.18);
+border-radius:14px;padding:10px 12px;cursor:pointer;line-height:1.45}
+.kititem input{width:18px;height:18px;margin-top:2px;accent-color:#ffd166;flex:none}
+.kititem em{font-style:normal;font-size:11.5px;font-weight:800;color:#ffd166;
+text-transform:uppercase;letter-spacing:.5px}
+.kititem.done{opacity:.55}.kititem.done b{text-decoration:line-through}
 .call{display:flex;gap:16px;align-items:center}
 .pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
 background:#ffd166;color:#5b2140;white-space:nowrap}
@@ -797,6 +859,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
+<div class="kit" id="kit"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="downloadShare(this)">🎴 Share card (.svg)</button>
@@ -877,6 +940,21 @@ function renderSky(){
   +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`:'')
   +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
 }
+function kitKey(){return 'ghc-kit-'+T.date}
+function packedKit(){try{return JSON.parse(localStorage.getItem(kitKey())||'[]')}catch(e){return[]}}
+function renderKit(){
+ const kit=T.kit||[], packed=packedKit();
+ if(!kit.length){$('kit').innerHTML='<div class="muted">🎒 No kit needed — window version tonight, save the packing for a better sky.</div>';return;}
+ const done=kit.filter(k=>packed.includes(k.item)).length;
+ $('kit').innerHTML=`<b>🎒 Pack for tonight</b> <span class="muted">— tick as you pack · ${done}/${kit.length}${done===kit.length?' · ready to roll 🚲':''}</span><div class="kitgrid">`+
+  kit.map(k=>`<label class="kititem${packed.includes(k.item)?' done':''}"><input type="checkbox" ${packed.includes(k.item)?'checked':''} onchange="toggleKit(this)" data-item="${k.item}"><span>${k.icon} <b>${k.item}</b>${k.essential?' <em>essential</em>':''}<br><span class="muted">${k.why}</span></span></label>`).join('')+'</div>';
+}
+function toggleKit(cb){
+ let p=packedKit();
+ p=cb.checked?[...new Set([...p,cb.dataset.item])]:p.filter(x=>x!==cb.dataset.item);
+ try{localStorage.setItem(kitKey(),JSON.stringify(p))}catch(e){}
+ renderKit();
+}
 function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
@@ -896,6 +974,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
+ renderKit();
  $('stats').innerHTML=
   stat('☁️ Low / mid / high cloud',`${T.clouds.low}% / ${T.clouds.mid}% / ${T.clouds.high}%`)+
   stat('👀 Visibility',T.visibility_km+' km')+
@@ -1016,6 +1095,7 @@ async function save(){
 async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
+  ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
