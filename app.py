@@ -165,6 +165,25 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     best_start = sunset_dt - timedelta(minutes=17)
     best_end = sunset_dt + timedelta(minutes=18)
     leave = best_start - timedelta(minutes=spot[2] + 10)
+    arrive = best_start - timedelta(minutes=10)
+    if score >= 40:
+        plan = [
+            {"time": f"{leave:%H:%M}", "icon": "🚲",
+             "text": f"Leave for {spot[0]} ({spot[2]} min ride)"},
+            {"time": f"{arrive:%H:%M}", "icon": "📍",
+             "text": f"Arrive, face {az}° {COMPASS8[round(az / 45) % 8]}, practise today's phrase"},
+            {"time": f"{best_start:%H:%M}", "icon": "🌇",
+             "text": "Golden hour begins — best light from here"},
+            {"time": sunset[11:16], "icon": "☀️", "text": "Sunset"},
+            {"time": f"{best_end:%H:%M}", "icon": "🏠",
+             "text": "Afterglow fades — head home"},
+        ]
+    else:
+        plan = [
+            {"time": f"{best_start:%H:%M}", "icon": "🪟",
+             "text": f"Skip the ride; glance {az}° {COMPASS8[round(az / 45) % 8]} from a window"},
+            {"time": sunset[11:16], "icon": "☀️", "text": "Sunset — save the trip for a better sky"},
+        ]
     return {
         "date": day, "sunset": sunset[11:16], "sunrise": w["daily"]["sunrise"][di][11:16],
         "compass_degrees": az, "compass": COMPASS8[round(az / 45) % 8],
@@ -185,7 +204,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                       else "unhealthy for sensitive groups" if a[0] <= 150 else "unhealthy"),
         "best_window": f"{best_start:%H:%M}–{best_end:%H:%M}",
         "best_start_iso": best_start.isoformat(), "best_end_iso": best_end.isoformat(),
-        "leave_by": f"{leave:%H:%M}",
+        "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2]},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
                    "pronunciation": phrase[3], "example": phrase[4]},
@@ -360,6 +379,10 @@ border:1px solid rgba(255,255,255,.45)}
 .phrase{font-size:23px;font-weight:700;line-height:1.35}
 ul{margin:8px 0;padding-left:20px;line-height:1.65}
 a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
+.plan{list-style:none;margin:6px 0 14px;padding:0}
+.plan li{display:flex;gap:14px;align-items:baseline;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.16)}
+.plan li:last-child{border-bottom:0}
+.plan time{font-weight:800;font-variant-numeric:tabular-nums;min-width:52px}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -401,6 +424,10 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card"><div class="muted">Best window countdown</div>
 <div class="count" id="count">…</div><div class="muted" id="window"></div></div>
 
+<div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
+<ol class="plan" id="plan"></ol>
+<button onclick="copyPlan(this)">📋 Copy plan</button></div>
+
 <div class="grid" id="stats"></div>
 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div></div>
@@ -435,6 +462,8 @@ function render(d){ T=d;
  $('needle').setAttribute('transform',`rotate(${T.compass_degrees} 70 70)`);
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
+ $('plan').innerHTML=(T.plan||[]).map(s=>
+  `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
  $('stats').innerHTML=
   stat('☁️ Low / mid / high cloud',`${T.clouds.low}% / ${T.clouds.mid}% / ${T.clouds.high}%`)+
   stat('👀 Visibility',T.visibility_km+' km')+
@@ -511,6 +540,14 @@ async function save(){
  $('saved').textContent='saving…';
  const j=await (await fetch('/api/today',{method:'POST'})).json();
  $('saved').textContent='journal: '+j.journal.saved_via; hist();
+}
+async function copyPlan(btn){
+ const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
+  ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
+  `🏎️ Phrase: “${T.phrase.en}”`];
+ try{await navigator.clipboard.writeText(lines.join('\n'));
+  btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
+ setTimeout(()=>btn.textContent='📋 Copy plan',2000);
 }
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();
