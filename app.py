@@ -452,6 +452,16 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 .pill.skip{background:rgba(0,0,0,.4);color:#fff}
 .call .head{font-size:19px;font-weight:700}
 @media(max-width:640px){.call{flex-direction:column;text-align:center}}
+.sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
+border:1px solid rgba(255,255,255,.35)}
+.sky .band{position:absolute;left:-6%;right:-6%;border-radius:99px;filter:blur(7px)}
+.sky .sun-disc{position:absolute;width:56px;height:56px;border-radius:50%;
+background:radial-gradient(circle,#fffbe8 0%,#ffe29a 55%,rgba(255,170,60,0) 78%);
+transform:translate(-50%,50%);box-shadow:0 0 46px 18px rgba(255,180,70,.55)}
+.sky .horizon{position:absolute;left:0;right:0;bottom:0;height:16%;
+background:linear-gradient(180deg,rgba(20,8,35,0),rgba(20,8,35,.78))}
+.sky .face{position:absolute;bottom:9px;left:13px;font-size:13px;font-weight:750;
+text-shadow:0 1px 6px rgba(0,0,0,.7)}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -496,6 +506,13 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
   <div class="muted" id="compass"></div></div>
 </div>
 
+<div class="card"><h3>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h3>
+<div class="sky" id="sky" role="img" aria-label="Simulated preview of tonight's sunset sky from forecast cloud layers">
+ <div class="band" id="bandHigh"></div><div class="band" id="bandMid"></div>
+ <div class="sun-disc" id="skySun"></div><div class="band" id="bandLow"></div>
+ <div class="horizon"></div><div class="face" id="skyFace"></div></div>
+<div class="muted" id="skyCaption" style="margin-top:10px"></div></div>
+
 <div class="card"><div class="muted">Best window countdown</div>
 <div class="count" id="count">…</div><div class="muted" id="window"></div>
 <svg viewBox="0 0 320 142" style="width:100%;max-width:460px;display:block;margin:8px auto 0" role="img" aria-label="Sun path from sunrise to sunset, golden hour highlighted">
@@ -538,6 +555,31 @@ the Sprite never holds the Box token.</p>
 let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
+function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
+function renderSky(){
+ const s=T.score/100, c=T.clouds;
+ // Dull grey-blue on a poor evening, saturated purple→pink→orange on a great one.
+ $('sky').style.background='linear-gradient(180deg,'+
+  mix([72,86,112],[34,14,80],s)+' 0%,'+mix([126,130,140],[168,42,91],s)+' 52%,'+
+  mix([172,168,158],[247,140,60],s)+' 82%,'+mix([150,140,128],[255,196,86],s)+' 100%)';
+ const band=(id,top,h,rgba,pct)=>{const e=$(id);
+  e.style.cssText=`top:${top}%;height:${h}px;background:${rgba};opacity:${(pct/100).toFixed(2)}`};
+ band('bandHigh',10,26,'rgba(255,255,255,.85)',c.high);
+ band('bandMid',36,34,'rgba(255,176,150,.9)',c.mid);
+ band('bandLow',60,42,'rgba(52,42,76,.95)',c.low);
+ const sun=$('skySun');
+ sun.style.left=(10+80*Math.max(0,Math.min(1,(T.compass_degrees-180)/120)))+'%';
+ sun.style.bottom='17%';
+ sun.style.opacity=Math.max(.15,1-c.low/120).toFixed(2); // low cloud dims the disc
+ $('skyFace').textContent=`🧭 Face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
+ $('skyCaption').textContent=
+  (T.fire_cloud==='high'?'Fire-cloud setup: expect the mid/high cloud to light up pink and orange after the sun drops.'
+   :T.score>=60?'A colourful sky is likely — the cloud canvas should catch pink and gold near the horizon.'
+   :T.score>=40?'Muted colours at best; any glow will hug the horizon for a few minutes.'
+   :'A flat, grey evening is likely — the preview is honest about it.')
+  +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`:'')
+  +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
+}
 function render(d){ T=d;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
@@ -574,6 +616,7 @@ function render(d){ T=d;
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phrase').textContent=T.phrase.en;
  $('phrase2').textContent=`${T.phrase.zh} · ${T.phrase.pronunciation} · ${T.phrase.note} · e.g. “${T.phrase.example}”`;
+ renderSky();
  tick();
 }
 async function load(){
