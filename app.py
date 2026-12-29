@@ -190,7 +190,14 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         })
     d = date.fromisoformat(day)
     az = sunset_azimuth(d, lat)
-    phrase = PHRASES[d.timetuple().tm_yday % len(PHRASES)]
+    pi = d.timetuple().tm_yday % len(PHRASES)
+    phrase = PHRASES[pi]
+    # Daily meaning quiz: today's translation hidden among two others,
+    # order rotates by day so the answer is not always in the same slot.
+    distractors = [PHRASES[(pi + 3) % len(PHRASES)][1],
+                   PHRASES[(pi + 7) % len(PHRASES)][1]]
+    answer_at = d.timetuple().tm_yday % 3
+    quiz_options = distractors[:answer_at] + [phrase[1]] + distractors[answer_at:]
     a = aqi.get(f"{day}T{hour:02d}:00", (None, None))
     spot, spot_reason = choose_spot(score, wind, rain, a[0], vis)
     sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
@@ -245,6 +252,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
                    "pronunciation": phrase[3], "example": phrase[4]},
+        "phrase_quiz": {"question": "What does today's phrase mean?",
+                        "options": quiz_options, "answer": answer_at},
     }
 
 def advice(t):
@@ -567,6 +576,11 @@ button:disabled{opacity:.45;cursor:default;transform:none}
 border:1px solid rgba(255,255,255,.45)}
 .loc button.on{background:#fff;color:#7a2e5a}
 .phrase{font-size:23px;font-weight:700;line-height:1.35}
+.quiz{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 6px}
+.quiz button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.5);
+font-size:14.5px;padding:9px 16px}
+.quiz button.correct{background:#2e9e5b;border-color:#2e9e5b}
+.quiz button.wrong{background:rgba(190,40,40,.75);border-color:transparent}
 ul{margin:8px 0;padding-left:20px;line-height:1.65}
 a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
 .plan{list-style:none;margin:6px 0 14px;padding:0}
@@ -676,7 +690,11 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>🏎️ F1 phrase for the ride</h3>
 <p class="phrase" id="phrase"></p><p class="muted" id="phrase2"></p>
-<button onclick="speak()">🔊 Hear it</button></div>
+<button onclick="speak()">🔊 Hear it</button>
+<div id="quizbox"><p style="margin:16px 0 0"><b>🎓 Quick check</b>
+<span class="muted">— what does it mean? Translation stays hidden until you answer.</span></p>
+<div class="quiz" id="quiz"></div>
+<div class="muted" id="quizfeedback" aria-live="polite"></div></div></div>
 
 <div class="card"><h3>📓 Agent journal (Box connector)</h3>
 <p class="muted">The agent runs itself daily at 12:30 and saves the journal to Box —
@@ -754,7 +772,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  $('phrase').textContent=T.phrase.en;
- $('phrase2').textContent=`${T.phrase.zh} · ${T.phrase.pronunciation} · ${T.phrase.note} · e.g. “${T.phrase.example}”`;
+ renderQuiz();
  renderSky();
  tick();
 }
@@ -920,6 +938,37 @@ async function startLiveCompass(btn){
  el.textContent='Listening for your compass… hold the phone flat and turn slowly.';
  _liveTimer=setTimeout(()=>{if(window._heading==null)
   el.textContent='No compass reading yet (common on desktop) — on a phone, hold it flat away from metal; or use the degrees above.';},3500);
+}
+// Daily phrase quiz: answer once per date, score kept in this browser only.
+function quizStore(k,v){try{if(v===undefined)return localStorage.getItem(k);
+ localStorage.setItem(k,v);}catch(e){return null;}}
+function revealPhrase(){
+ $('phrase2').textContent=`${T.phrase.zh} · ${T.phrase.pronunciation} · ${T.phrase.note} · e.g. “${T.phrase.example}”`;}
+function renderQuiz(){
+ const q=T.phrase_quiz, box=$('quiz'), fb=$('quizfeedback');
+ box.innerHTML=''; fb.textContent='';
+ if(!q){$('quizbox').style.display='none';revealPhrase();return;}
+ $('quizbox').style.display='';
+ const done=quizStore('ghc-quiz-'+T.date);
+ if(done===null) $('phrase2').textContent=T.phrase.pronunciation+' · translation hidden — take the quick check 👇';
+ else revealPhrase();
+ q.options.forEach((opt,i)=>{
+  const b=document.createElement('button'); b.textContent=opt;
+  if(done!==null){b.disabled=true;
+   if(i===q.answer)b.classList.add('correct');
+   else if(String(i)===done)b.classList.add('wrong');}
+  else b.onclick=()=>answerQuiz(i,b);
+  box.appendChild(b);});
+ const score=JSON.parse(quizStore('ghc-quiz-score')||'{"c":0,"n":0}');
+ if(done!==null)fb.textContent=(Number(done)===q.answer?'✅ Correct! ':'💡 Not quite — the green one is right. ')
+  +`Your phrase score: ${score.c}/${score.n} · come back tomorrow for a new one.`;
+}
+function answerQuiz(i,btn){
+ quizStore('ghc-quiz-'+T.date,String(i));
+ const score=JSON.parse(quizStore('ghc-quiz-score')||'{"c":0,"n":0}');
+ score.n++; if(i===T.phrase_quiz.answer)score.c++;
+ quizStore('ghc-quiz-score',JSON.stringify(score));
+ renderQuiz();
 }
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();

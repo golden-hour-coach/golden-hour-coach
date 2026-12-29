@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Phrase quiz: the daily F1 phrase now hides its translation behind a 3-option meaning check (`phrase_quiz` in `/api/today`, distractors from other phrases, answer slot rotates by day) — answer once per date, instant feedback, running score kept in your browser only, then the translation, note and example are revealed
 - Live phone compass: tap "Point my phone" and turn until the green marker meets the gold sunset needle — it reads your heading in the browser (never sent anywhere), tells you to turn left/right by how many degrees, buzzes once when aligned, and falls back gracefully on desktop; week days are now keyboard-focusable too
 
 - Spot chosen by conditions, not the calendar: an exceptional calm clear evening earns the hilltop, a strong score gets the open lakeside horizon, wind/rain/poor air pull back to the nearest sheltered spot, a poor sky keeps the closest option — with the reason shown on the page (`spot.reason` in `/api/today`) and leave-by/plan times adapting to that spot's ride
