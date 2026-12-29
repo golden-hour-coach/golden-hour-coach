@@ -206,6 +206,24 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     best_end = sunset_dt + timedelta(minutes=18)
     leave = best_start - timedelta(minutes=spot[2] + 10)
     arrive = best_start - timedelta(minutes=10)
+    # Honest uncertainty: how much the cloud layers swing across the hours
+    # around sunset decides how wide the score's error bar is. A steady sky
+    # earns a tight ±; a fast-changing one admits it could go either way.
+    lows = [x["low"] for x in hourly_window] or [low]
+    mhs = [max(x["mid"], x["high"]) for x in hourly_window] or [mh]
+    low_swing, mh_swing = max(lows) - min(lows), max(mhs) - min(mhs)
+    plus_minus = max(5, min(20, round(5 + low_swing / 4 + mh_swing / 6
+                                      + (3 if rain >= 40 else 0))))
+    confidence = {
+        "level": "high" if plus_minus <= 8 else "medium" if plus_minus <= 13 else "low",
+        "plus_minus": plus_minus,
+        "low_swing": low_swing, "mid_high_swing": mh_swing,
+        "reason": (f"low cloud swings {min(lows)}%→{max(lows)}% around sunset, "
+                   "so this could still go either way" if low_swing >= 30 else
+                   "cloud layers look steady around sunset" if plus_minus <= 8 else
+                   "some movement in the cloud layers around sunset"),
+    }
+    recheck = sunset_dt - timedelta(minutes=60)
     if score >= 40:
         plan = [
             {"time": f"{leave:%H:%M}", "icon": "🚲",
@@ -248,6 +266,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "leave_iso": leave.isoformat(), "sunset_iso": sunset_dt.isoformat(),
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
+        "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
+        "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
@@ -514,14 +534,26 @@ def box_files():
         return []
 
 def daily_agent():
-    """The agent's daily routine: at 12:30 local, score the sunset and
-    journal it to Box — no human in the loop."""
+    """The agent's daily routine, no human in the loop: at 12:30 local it
+    scores the sunset and journals it to Box, then 60 minutes before sunset
+    it re-checks with fresh data and refreshes the same day's journal entry
+    — so the record (and the page) reflects the latest sky, not just noon's."""
     while True:
         try:
             now = datetime.now(TZ)
-            done = {r.get("date") for r in history(30) if r.get("saved_by") == "daily-agent"}
-            if now.hour * 60 + now.minute >= 12 * 60 + 30 and now.strftime("%Y-%m-%d") not in done:
+            today_str = now.strftime("%Y-%m-%d")
+            rows = history(30)
+            done = {r.get("date") for r in rows if r.get("saved_by") == "daily-agent"}
+            rechecked = {r.get("date") for r in rows
+                         if r.get("saved_by") == "pre-sunset-recheck"}
+            if now.hour * 60 + now.minute >= 12 * 60 + 30 and today_str not in done:
                 save_journal(assess()["today"], source="daily-agent")
+            elif today_str not in rechecked:
+                sunset_dt = datetime.fromisoformat(assess()["today"]["sunset_iso"])
+                if sunset_dt - timedelta(minutes=60) <= now < sunset_dt:
+                    with _lock:  # force a fresh fetch, not the noon cache
+                        _caches.pop((round(LAT, 2), round(LON, 2), TZ_NAME), None)
+                    save_journal(assess()["today"], source="pre-sunset-recheck")
         except Exception:
             pass
         time.sleep(900)
@@ -635,7 +667,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
    stroke-linecap="round" stroke-dasharray="490" stroke-dashoffset="490"/></svg>
   <div class="num"><span id="score">…</span></div></div>
  <div><div class="verdict" id="verdict"></div><p class="muted" id="meta"></p>
-  <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p><ul id="advice"></ul></div>
+  <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p>
+  <p class="muted" id="confidence"></p><ul id="advice"></ul></div>
  <div style="text-align:center">
   <svg width="140" height="140" viewBox="0 0 140 140">
    <circle cx="70" cy="70" r="64" fill="rgba(0,0,0,.18)" stroke="rgba(255,255,255,.4)"/>
@@ -709,8 +742,8 @@ your rating: <b id="rateValue"></b>/100</p>
 <div class="muted" id="rateFeedback" aria-live="polite"></div></div>
 
 <div class="card"><h3>📓 Agent journal (Box connector)</h3>
-<p class="muted">The agent runs itself daily at 12:30 and saves the journal to Box —
-the Sprite never holds the Box token.</p>
+<p class="muted">The agent runs itself daily at 12:30, re-checks 60 minutes before
+sunset with fresh data, and saves the journal to Box — the Sprite never holds the Box token.</p>
 <div class="hist" id="hist">…</div>
 <p><button id="savebtn" onclick="save()">Score now &amp; save journal</button> <span class="muted" id="saved"></span></p></div>
 
@@ -754,6 +787,10 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('meta').textContent=`Sunset ${T.sunset} · sunrise ${T.sunrise} · fire-cloud chance ${T.fire_cloud} · leave by ${T.leave_by}`;
  $('spot').textContent=`📍 ${T.spot.name} ${T.spot.name_zh} · ${T.spot.ride_minutes} min ride`;
  $('spotwhy').textContent=T.spot.reason?'🤖 Why this spot: '+T.spot.reason:'';
+ $('confidence').textContent=T.confidence?
+  `🎯 Confidence ${T.confidence.level} (±${T.confidence.plus_minus}) — ${T.confidence.reason}.`+
+  (!VISITOR&&T.date===(WEEK[0]||{}).date?
+   ` I re-check myself at ${T.recheck_at}, 60 min before sunset, and refresh the journal.`:''):'';
  $('advice').innerHTML=T.advice.map(a=>`<li>${a}</li>`).join('');
  $('needle').setAttribute('transform',`rotate(${T.compass_degrees} 70 70)`);
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;

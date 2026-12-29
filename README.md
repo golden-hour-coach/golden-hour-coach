@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Honest confidence + self re-check: every score now carries a confidence level and ± range derived from how much the cloud layers swing in the hours around sunset (`confidence` / `recheck_at` in `/api/today`), and the agent re-checks itself 60 minutes before sunset with a fresh fetch, refreshing that day's Box journal entry (`saved_by: pre-sunset-recheck`) instead of leaving the noon forecast as the final word
 - Sunset feedback loop: after sunset, rate the sky you actually saw (0–100 slider) — ratings stay in your browser only, and the agent learns whether its forecast runs optimistic or pessimistic for you, showing a calibrated expectation alongside the raw score; future days can't be rated yet
 - Phrase quiz: the daily F1 phrase now hides its translation behind a 3-option meaning check (`phrase_quiz` in `/api/today`, distractors from other phrases, answer slot rotates by day) — answer once per date, instant feedback, running score kept in your browser only, then the translation, note and example are revealed
 - Live phone compass: tap "Point my phone" and turn until the green marker meets the gold sunset needle — it reads your heading in the browser (never sent anywhere), tells you to turn left/right by how many degrees, buzzes once when aligned, and falls back gracefully on desktop; week days are now keyboard-focusable too
