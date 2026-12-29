@@ -55,25 +55,42 @@ def fetch_all():
     with _lock:
         if _cache["data"] and time.time() - _cache["at"] < 1800:
             return _cache["data"]
-        q = urllib.parse.urlencode({
-            "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
-            "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
-                      "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m",
-            "daily": "sunset,sunrise", "forecast_days": 7})
-        w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
-        aqi = {}
         try:
-            q2 = urllib.parse.urlencode({
-                "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
-                "hourly": "us_aqi,pm2_5", "forecast_days": 7})
-            a = _get(f"https://air-quality-api.open-meteo.com/v1/air-quality?{q2}")
-            aqi = {t: (a["hourly"]["us_aqi"][i], a["hourly"]["pm2_5"][i])
-                   for i, t in enumerate(a["hourly"]["time"])}
+            return _fetch_fresh()
         except Exception:
-            pass
-        data = (w, aqi)
-        _cache.update(at=time.time(), data=data)
-        return data
+            if _cache["data"]:  # stale-while-error: keep serving last good data
+                return _cache["data"]
+            raise
+
+def _fetch_fresh():
+        for attempt in range(2):
+            try:
+                return _fetch_once()
+            except Exception:
+                if attempt:
+                    raise
+                time.sleep(2)
+
+def _fetch_once():
+    q = urllib.parse.urlencode({
+        "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
+        "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
+                  "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m",
+        "daily": "sunset,sunrise", "forecast_days": 7})
+    w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
+    aqi = {}
+    try:
+        q2 = urllib.parse.urlencode({
+            "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
+            "hourly": "us_aqi,pm2_5", "forecast_days": 7})
+        a = _get(f"https://air-quality-api.open-meteo.com/v1/air-quality?{q2}")
+        aqi = {t: (a["hourly"]["us_aqi"][i], a["hourly"]["pm2_5"][i])
+               for i, t in enumerate(a["hourly"]["time"])}
+    except Exception:
+        pass
+    data = (w, aqi)
+    _cache.update(at=time.time(), data=data)
+    return data
 
 def sunset_azimuth(d):
     decl = math.radians(-23.44 * math.cos(math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
@@ -89,7 +106,10 @@ def score_day(w, aqi, di):
     hour = int(sunset[11:13])
     h = w["hourly"]
     i = di * 24 + hour
-    low, mid, high = h["cloud_cover_low"][i], h["cloud_cover_mid"][i], h["cloud_cover_high"][i]
+    low = h["cloud_cover_low"][i] or 0
+    mid = h["cloud_cover_mid"][i] or 0
+    high = h["cloud_cover_high"][i] or 0
+    low_before = h["cloud_cover_low"][max(0, i - 2)] or 0
     vis = (h["visibility"][i] or 0) / 1000
     rain = h["precipitation_probability"][i] or 0
     temp = h["apparent_temperature"][i]
@@ -100,7 +120,8 @@ def score_day(w, aqi, di):
         "low_cloud": 25 if low <= 20 else max(0, 25 - (low - 20) // 3),
         "clear_west": 20 if rain < 20 else max(0, 20 - rain // 5),
         "visibility": 15 if vis >= 15 else max(0, int(vis)),
-        "trend": 5,
+        # trend: is low cloud clearing into sunset? (was low_before 2h earlier)
+        "trend": max(0, min(5, round(2.5 + (low_before - low) / 20))),
     }
     score = sum(parts.values())
     if low >= 80 or rain >= 80:
@@ -134,6 +155,7 @@ def score_day(w, aqi, di):
         "aqi_label": (None if a[0] is None else "good" if a[0] <= 50 else "moderate" if a[0] <= 100
                       else "unhealthy for sensitive groups" if a[0] <= 150 else "unhealthy"),
         "best_window": f"{best_start:%H:%M}–{best_end:%H:%M}",
+        "best_start_iso": best_start.isoformat(), "best_end_iso": best_end.isoformat(),
         "leave_by": f"{leave:%H:%M}",
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2]},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
@@ -165,11 +187,13 @@ def assess():
     w, aqi = fetch_all()
     days = [score_day(w, aqi, di) for di in range(len(w["daily"]["sunset"]))]
     today = days[0]
-    today["advice"] = advice(today)
+    for d in days:
+        d["advice"] = advice(d)
     best = max(days, key=lambda d: d["score"])
     return {"today": today, "week": days,
             "best_day": {"date": best["date"], "score": best["score"]},
             "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
+            "data_age_minutes": round((time.time() - _cache["at"]) / 60) if _cache["at"] else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
 
 # ---- Box journal via Sprites connector gateway (Sprite never holds token) ----
@@ -263,6 +287,13 @@ def daily_agent():
 PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Golden Hour Coach 🌇</title>
+<meta name="description" content="A personal agent on a Fly Sprite: scores today's sunset, points your compass, plans the ride, teaches one F1 phrase, journals to Box.">
+<meta property="og:title" content="Golden Hour Coach 🌇">
+<meta property="og:description" content="My personal agent living on a Fly Sprite — sunset score, compass direction, viewing spot, F1 phrase, Box journal via a Sprites connector.">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary">
+<meta name="theme-color" content="#8a2a5b">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌇</text></svg>">
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;
 background:linear-gradient(180deg,#160a2e 0%,#3b1454 34%,#8a2a5b 58%,#e0653a 80%,#f7b733 100%);background-attachment:fixed}
@@ -286,7 +317,7 @@ border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,
 .bar i{display:block;height:100%;background:linear-gradient(90deg,#ffd166,#ff7b54);border-radius:99px}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
-.day.best{outline:2px solid #ffd166}.day b{font-size:26px;display:block}
+.day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
 button{background:#fff;color:#7a2e5a;border:0;border-radius:99px;padding:11px 20px;font-weight:750;cursor:pointer;font-size:15px}
 button:hover{transform:translateY(-1px)}
 .phrase{font-size:23px;font-weight:700;line-height:1.35}
@@ -328,7 +359,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div></div>
 
-<div class="card"><h3>📅 Next 7 days</h3><div class="week" id="week"></div></div>
+<div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
 
 <div class="card"><h3>🏎️ F1 phrase for the ride</h3>
 <p class="phrase" id="phrase"></p><p class="muted" id="phrase2"></p>
@@ -344,11 +375,10 @@ the Sprite never holds the Box token.</p>
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null;
+let T=null,WEEK=[],BEST=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
-async function load(){
- const j=await (await fetch('/api/today')).json(); T=j.today;
+function render(d){ T=d;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
  $('arc').style.strokeDashoffset=490*(1-T.score/100);
@@ -372,25 +402,41 @@ async function load(){
  $('parts').innerHTML=Object.keys(labels).map(k=>
   `<div>${labels[k]} — <b>${T.score_parts[k]}</b></div>
    <div class="bar"><i style="width:${100*T.score_parts[k]/max[k]}%"></i></div>`).join('');
- $('week').innerHTML=j.week.map(d=>
-  `<div class="day ${d.date===j.best_day.date?'best':''}">${d.date.slice(5)}<b>${d.score}</b>
-   🌇 ${d.sunset}<br><span class="muted">${d.verdict}</span></div>`).join('');
+ $('week').innerHTML=WEEK.map((w,i)=>
+  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}])">${w.date.slice(5)}<b>${w.score}</b>
+   🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phrase').textContent=T.phrase.en;
  $('phrase2').textContent=`${T.phrase.zh} · ${T.phrase.pronunciation} · ${T.phrase.note} · e.g. “${T.phrase.example}”`;
- tick(); setInterval(tick,1000); hist();
+ tick();
+}
+async function load(){
+ try{
+  const j=await (await fetch('/api/today')).json();
+  if(j.error) throw new Error(j.error);
+  WEEK=j.week; BEST=j.best_day; render(j.today); hist();
+  setInterval(tick,1000);
+ }catch(e){
+  $('verdict').textContent='⚠️ Weather data is taking a break';
+  $('meta').innerHTML='The agent will retry automatically. <button onclick="load()">Retry now</button>';
+ }
 }
 function tick(){
  if(!T)return;
- const [h,m]=T.best_window.split('–')[0].split(':').map(Number);
- const now=new Date(), start=new Date(now); start.setHours(h,m,0,0);
- let s=Math.floor((start-now)/1000);
- $('count').textContent=s>0?
-  `${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')} until golden hour`
-  :'🌇 Golden hour is on — go!';
+ const fmt=s=>`${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
+ let start=new Date(T.best_start_iso), end=new Date(T.best_end_iso), now=new Date();
+ let label='';
+ if(now>end && WEEK.length>1 && T.date===WEEK[0].date){ // today is done -> tomorrow
+   start=new Date(WEEK[1].best_start_iso); end=new Date(WEEK[1].best_end_iso); label='tomorrow ';
+ }
+ if(now<start) $('count').textContent=fmt(Math.floor((start-now)/1000))+' until '+label+'golden hour';
+ else if(now<=end) $('count').textContent='🌇 Golden hour is on — '+fmt(Math.floor((end-now)/1000))+' left, go!';
+ else $('count').textContent='🌙 Golden hour has passed for '+T.date.slice(5);
 }
 async function hist(){
  const j=await (await fetch('/api/history')).json();
- $('hist').innerHTML=(j.history.length?j.history.map(r=>
+ if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
+ else $('hist').innerHTML='';
+ $('hist').innerHTML+=(j.history.length?j.history.map(r=>
   `${r.date} · <b>${r.score}/100</b> ${r.verdict} · sunset ${r.sunset} · saved by ${r.saved_by||'manual'}`).join('<br>')
   :'No entries yet.')+(j.box_files.length?`<br><span class="muted">In Box: ${j.box_files.join(', ')}</span>`:'');
 }
@@ -422,7 +468,15 @@ class H(BaseHTTPRequestHandler):
             elif self.path == "/api/today":
                 self._send(assess())
             elif self.path == "/api/history":
-                self._send({"history": history(), "box_files": box_files()})
+                now = datetime.now(TZ)
+                nxt = now.replace(hour=12, minute=30, second=0, microsecond=0)
+                if nxt <= now:
+                    nxt += timedelta(days=1)
+                hist = history()
+                self._send({"history": hist, "box_files": box_files(),
+                            "agent": {"next_run": nxt.isoformat(timespec="minutes"),
+                                      "last_saved_by": hist[0].get("saved_by") if hist else None,
+                                      "entries": len(hist)}})
             else:
                 self._send(PAGE, "text/html; charset=utf-8")
         except Exception as e:

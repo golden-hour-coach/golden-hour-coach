@@ -26,3 +26,12 @@ Endpoints: `/` dashboard · `/api/today` (GET assess, POST assess + save journal
 ## Box connector
 
 Attach a Box connector in the Fly dashboard and grant it access to this Sprite (by name prefix or labels). The app auto-discovers the gateway via `sprite-env connectors find box`, or set `CONNECTOR_GATEWAY_URL`. Journal entries upload as `golden-hour-YYYY-MM-DD.json`. Without a connector, the journal falls back to local `journal.jsonl`.
+
+## Recent improvements
+
+- Real trend score (is low cloud clearing into sunset?), not a constant
+- Countdown in any visitor timezone: before / during / rolls to tomorrow
+- Tap any of the next 7 days to preview its full plan
+- Resilient data layer: retry + stale-while-error cache, graceful error UI
+- Agent status line (journal entries, last saver, next 12:30 self-run)
+- Open Graph / Twitter meta + favicon for link previews
