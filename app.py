@@ -638,7 +638,13 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta property="og:image" content="/share.svg">
 <meta name="twitter:card" content="summary">
 <meta name="theme-color" content="#8a2a5b">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌇</text></svg>">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Golden Hour">
+<link rel="icon" href="/icon.svg">
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;
 background:linear-gradient(180deg,#160a2e 0%,#3b1454 34%,#8a2a5b 58%,#e0653a 80%,#f7b733 100%);background-attachment:fixed}
@@ -1229,8 +1235,60 @@ function renderReview(items){
 }
 function speakText(text){const u=new SpeechSynthesisUtterance(text);u.lang='en-GB';speechSynthesis.speak(u)}
 function speak(){speakText(T.phrase.en)}
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 load();
 </script></html>"""
+
+# Installable PWA: manifest + drawn icon + offline shell. The service worker
+# caches only the page shell and icon; forecasts always come from the network
+# so an installed copy never shows a stale score as if it were live.
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="#160a2e"/><stop offset=".45" stop-color="#8a2a5b"/>
+<stop offset=".78" stop-color="#e0653a"/><stop offset="1" stop-color="#f7b733"/>
+</linearGradient></defs>
+<rect width="512" height="512" fill="url(#sky)"/>
+<circle cx="256" cy="330" r="96" fill="#ffd97a"/>
+<rect y="330" width="512" height="182" fill="#1d0b33"/>
+<rect x="196" y="356" width="120" height="10" rx="5" fill="#f7b733" opacity=".85"/>
+<rect x="222" y="388" width="68" height="8" rx="4" fill="#e0653a" opacity=".8"/>
+<rect x="238" y="416" width="36" height="7" rx="3.5" fill="#8a2a5b" opacity=".9"/>
+</svg>"""
+
+MANIFEST = {
+    "name": "Golden Hour Coach",
+    "short_name": "Golden Hour",
+    "description": "A personal agent that scores today's sunset, points your compass and plans the ride.",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "background_color": "#160a2e",
+    "theme_color": "#8a2a5b",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml",
+               "purpose": "any maskable"}],
+}
+
+SW_JS = """
+const CACHE='ghc-shell-v1';
+const SHELL=['/','/icon.svg','/manifest.webmanifest'];
+self.addEventListener('install',e=>{e.waitUntil(
+  caches.open(CACHE).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()))});
+self.addEventListener('activate',e=>{e.waitUntil(
+  caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k))))
+  .then(()=>self.clients.claim()))});
+self.addEventListener('fetch',e=>{
+  const url=new URL(e.request.url);
+  if(e.request.method!=='GET'||url.origin!==location.origin)return;
+  if(url.pathname.startsWith('/api/')||url.pathname==='/share.svg')return; // always live
+  if(e.request.mode==='navigate'){ // network first, cached shell when offline
+    e.respondWith(fetch(e.request).then(r=>{
+      const copy=r.clone();caches.open(CACHE).then(c=>c.put('/',copy));return r;
+    }).catch(()=>caches.match('/')));
+    return;
+  }
+  e.respondWith(caches.match(e.request).then(hit=>hit||fetch(e.request)));
+});
+"""
 
 def assess_from_query(query):
     """Home assessment by default; ?lat&lon&tz&label for a visitor's place."""
@@ -1267,6 +1325,16 @@ class H(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/health":
                 self._send({"ok": True})
+            elif parsed.path == "/manifest.webmanifest":
+                self._send(MANIFEST, "application/manifest+json",
+                           headers={"Cache-Control": "public, max-age=3600"})
+            elif parsed.path == "/icon.svg":
+                self._send(ICON_SVG, "image/svg+xml; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=86400"})
+            elif parsed.path == "/sw.js":
+                self._send(SW_JS, "text/javascript; charset=utf-8",
+                           headers={"Cache-Control": "no-cache",
+                                    "Service-Worker-Allowed": "/"})
             elif parsed.path == "/api/today":
                 self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)))
             elif parsed.path == "/share.svg":
