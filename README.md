@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Cloud timeline around sunset: hourly low/mid/high cloud bars from 3 hours before to 1 hour after sunset (sunset hour highlighted, rain chance flagged), so the trend behind the score is visible at a glance
 - Sun-path arc: sunrise → sunset with the golden-hour segment in gold and a live "now" sun dot, so you can see at a glance how much daylight is left
 - One-tap "Add to calendar (.ics)": leave-by → afterglow event with the full plan, compass direction, phrase and a 10-minute reminder, generated in the browser
 - Tonight's plan timeline (leave → arrive → golden hour → sunset → head home; a stay-home variant on poor days) with one-tap copy for sharing

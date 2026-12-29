@@ -156,6 +156,16 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     if low >= 80 or rain >= 80:
         score = min(score, 39)
     score = max(0, min(100, score))
+    hourly_window = []
+    for j in range(max(di * 24, i - 3), min(di * 24 + 24, i + 2)):
+        hourly_window.append({
+            "time": h["time"][j][11:16],
+            "low": h["cloud_cover_low"][j] or 0,
+            "mid": h["cloud_cover_mid"][j] or 0,
+            "high": h["cloud_cover_high"][j] or 0,
+            "rain_probability": h["precipitation_probability"][j] or 0,
+            "is_sunset_hour": j == i,
+        })
     d = date.fromisoformat(day)
     az = sunset_azimuth(d, lat)
     spot = SPOTS[d.timetuple().tm_yday % len(SPOTS)]
@@ -197,6 +207,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "fire_cloud": "high" if score >= 75 and 25 <= mh <= 65 and low <= 20 else
                       "medium" if score >= 55 else "low",
         "clouds": {"low": low, "mid": mid, "high": high},
+        "hourly_window": hourly_window,
         "visibility_km": round(vis, 1), "rain_probability": rain,
         "feels_like_c": round(temp) if temp is not None else None,
         "wind_kmh": round(wind),
@@ -369,6 +380,13 @@ border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,
 .stat b{display:block;font-size:22px;margin-top:2px}
 .bar{height:9px;background:rgba(255,255,255,.22);border-radius:99px;overflow:hidden;margin:6px 0 12px}
 .bar i{display:block;height:100%;background:linear-gradient(90deg,#ffd166,#ff7b54);border-radius:99px}
+.cloudline{display:flex;gap:10px;align-items:flex-end;margin-top:14px}
+.cloudhour{flex:1;text-align:center;font-size:12.5px}
+.cloudhour .cols{display:flex;gap:3px;align-items:flex-end;justify-content:center;height:92px;
+border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
+.cloudhour .cols i{width:26%;min-height:2px;border-radius:4px 4px 0 0;display:block}
+.cloudhour.sunset .cols{background:rgba(255,209,102,.22);border-radius:10px 10px 0 0}
+.legend{font-size:12.5px;margin-top:8px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 4px 0 12px}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
@@ -443,7 +461,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="grid" id="stats"></div>
 
-<div class="card"><h3>☁️ Why this score</h3><div id="parts"></div></div>
+<div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
+<div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
+<div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div></div>
 
 <div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
 
@@ -490,6 +510,11 @@ function render(d){ T=d;
  $('parts').innerHTML=Object.keys(labels).map(k=>
   `<div>${labels[k]} — <b>${T.score_parts[k]}</b></div>
    <div class="bar"><i style="width:${100*T.score_parts[k]/max[k]}%"></i></div>`).join('');
+ $('cloudline').innerHTML=(T.hourly_window||[]).map(h=>
+  `<div class="cloudhour ${h.is_sunset_hour?'sunset':''}" title="${h.time} low ${h.low}% mid ${h.mid}% high ${h.high}% rain ${h.rain_probability}%">
+   <div class="cols"><i style="height:${Math.max(2,h.low)}%;background:#ff7b54"></i><i style="height:${Math.max(2,h.mid)}%;background:#ffd166"></i><i style="height:${Math.max(2,h.high)}%;background:#fff"></i></div>
+   <div>${h.is_sunset_hour?'🌇 ':''}${h.time}</div>
+   <div class="muted">${h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}])">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
