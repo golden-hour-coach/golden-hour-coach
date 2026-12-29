@@ -127,6 +127,27 @@ def sunset_azimuth(d, lat=LAT):
     cos_az = math.sin(decl) / max(0.2, math.cos(math.radians(lat)))
     return round(360 - math.degrees(math.acos(max(-1, min(1, cos_az)))))
 
+def choose_spot(score, wind, rain, aqi_value, visibility_km):
+    """The agent picks tonight's spot from the conditions, not the calendar:
+    an exceptional, calm, clear evening earns the hilltop; a strong score
+    gets the open lakeside horizon; wind, rain or poor air pull it back to
+    the nearest sheltered spot; a poor sky keeps the closest option for a
+    passing glance. Returns (spot tuple, reason)."""
+    lakeside, riverside, wetland, hilltop = SPOTS
+    if score < 40:
+        return riverside, "closest spot — tonight is only worth a passing glance"
+    if wind >= 25:
+        return riverside, f"sheltered and the shortest ride back in {round(wind)} km/h wind"
+    if rain >= 20:
+        return riverside, f"nearest spot, quick retreat if the {rain}% rain chance lands"
+    if aqi_value is not None and aqi_value > 100:
+        return riverside, f"shortest ride while the air is poor (US AQI {aqi_value})"
+    if score >= 85 and wind < 15 and visibility_km >= 20:
+        return hilltop, "exceptional, calm and clear — worth the climb for the panorama"
+    if score >= 70:
+        return lakeside, "open horizon and water reflections for a strong sky"
+    return wetland, "boardwalk foreground for a middling sky, without the longest ride"
+
 COMPASS8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 COMPASS8_ZH = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
@@ -169,9 +190,9 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         })
     d = date.fromisoformat(day)
     az = sunset_azimuth(d, lat)
-    spot = SPOTS[d.timetuple().tm_yday % len(SPOTS)]
     phrase = PHRASES[d.timetuple().tm_yday % len(PHRASES)]
     a = aqi.get(f"{day}T{hour:02d}:00", (None, None))
+    spot, spot_reason = choose_spot(score, wind, rain, a[0], vis)
     sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
     sunrise_dt = datetime.fromisoformat(w["daily"]["sunrise"][di]).replace(tzinfo=tz)
     best_start = sunset_dt - timedelta(minutes=17)
@@ -220,7 +241,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "leave_iso": leave.isoformat(), "sunset_iso": sunset_dt.isoformat(),
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
-        "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2]},
+        "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
+                 "reason": spot_reason},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
                    "pronunciation": phrase[3], "example": phrase[4]},
     }
@@ -599,7 +621,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
    stroke-linecap="round" stroke-dasharray="490" stroke-dashoffset="490"/></svg>
   <div class="num"><span id="score">…</span></div></div>
  <div><div class="verdict" id="verdict"></div><p class="muted" id="meta"></p>
-  <p class="big" id="spot"></p><ul id="advice"></ul></div>
+  <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p><ul id="advice"></ul></div>
  <div style="text-align:center">
   <svg width="140" height="140" viewBox="0 0 140 140">
    <circle cx="70" cy="70" r="64" fill="rgba(0,0,0,.18)" stroke="rgba(255,255,255,.4)"/>
@@ -698,6 +720,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('verdict').textContent=T.verdict+' · '+T.verdict_zh;
  $('meta').textContent=`Sunset ${T.sunset} · sunrise ${T.sunrise} · fire-cloud chance ${T.fire_cloud} · leave by ${T.leave_by}`;
  $('spot').textContent=`📍 ${T.spot.name} ${T.spot.name_zh} · ${T.spot.ride_minutes} min ride`;
+ $('spotwhy').textContent=T.spot.reason?'🤖 Why this spot: '+T.spot.reason:'';
  $('advice').innerHTML=T.advice.map(a=>`<li>${a}</li>`).join('');
  $('needle').setAttribute('transform',`rotate(${T.compass_degrees} 70 70)`);
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;

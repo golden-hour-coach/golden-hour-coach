@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Spot chosen by conditions, not the calendar: an exceptional calm clear evening earns the hilltop, a strong score gets the open lakeside horizon, wind/rain/poor air pull back to the nearest sheltered spot, a poor sky keeps the closest option — with the reason shown on the page (`spot.reason` in `/api/today`) and leave-by/plan times adapting to that spot's ride
 - Agent memory: the agent reads its own journal back and says how today compares with the last evening it logged, the best evening it remembers, and how many GO evenings it has seen (`memory` in `/api/today`; home location only, visitors are never compared with the home journal)
 - Share card: a 1200×630 SVG drawn from the same forecast (gradient saturates with the score, cloud bands track the layers, sun at the compass direction, GO/MAYBE/SKIP pill, phrase) for whichever day is selected — one-tap download, also the page's `og:image`; no coordinates ever appear on it
 - Photo coach: tonight's shot list generated from the same forecast — foreground/exposure advice on good evenings, fire-cloud afterglow timing, low-cloud gap watching, rain reflections, wind bracing and haze silhouettes when those apply
