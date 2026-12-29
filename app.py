@@ -212,6 +212,33 @@ def what_if(score, mh, low, rain, vis, low_before):
         headline = "No single fix rescues tonight; it would take more than one thing changing."
     return {"headline": headline, "scenarios": scenarios}
 
+def phrase_for_date(d):
+    """The phrase (and its meaning quiz) assigned to a calendar date.
+    Deterministic by day-of-year, so past days can be rebuilt exactly —
+    that is what lets yesterday's phrase resurface in the review deck."""
+    pi = d.timetuple().tm_yday % len(PHRASES)
+    phrase = PHRASES[pi]
+    distractors = [PHRASES[(pi + 3) % len(PHRASES)][1],
+                   PHRASES[(pi + 7) % len(PHRASES)][1]]
+    answer_at = d.timetuple().tm_yday % 3
+    quiz_options = distractors[:answer_at] + [phrase[1]] + distractors[answer_at:]
+    return ({"en": phrase[0], "zh": phrase[1], "note": phrase[2],
+             "pronunciation": phrase[3], "example": phrase[4]},
+            {"question": "What does today's phrase mean?",
+             "options": quiz_options, "answer": answer_at})
+
+def phrase_review(today_str, days=3):
+    """Spaced repetition, agent-style: the last few days' phrases come
+    back for a quick recall check, so a phrase is not learned once and
+    forgotten. Rebuilt from the date alone — nothing is stored server-side."""
+    base = date.fromisoformat(today_str)
+    out = []
+    for back in range(1, days + 1):
+        d = base - timedelta(days=back)
+        phrase, _ = phrase_for_date(d)
+        out.append(dict(phrase, date=d.isoformat(), days_ago=back))
+    return out
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -241,14 +268,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         })
     d = date.fromisoformat(day)
     az = sunset_azimuth(d, lat)
-    pi = d.timetuple().tm_yday % len(PHRASES)
-    phrase = PHRASES[pi]
-    # Daily meaning quiz: today's translation hidden among two others,
-    # order rotates by day so the answer is not always in the same slot.
-    distractors = [PHRASES[(pi + 3) % len(PHRASES)][1],
-                   PHRASES[(pi + 7) % len(PHRASES)][1]]
-    answer_at = d.timetuple().tm_yday % 3
-    quiz_options = distractors[:answer_at] + [phrase[1]] + distractors[answer_at:]
+    phrase, phrase_quiz = phrase_for_date(d)
     a = aqi.get(f"{day}T{hour:02d}:00", (None, None))
     spot, spot_reason = choose_spot(score, wind, rain, a[0], vis)
     sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
@@ -322,10 +342,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
-        "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
-                   "pronunciation": phrase[3], "example": phrase[4]},
-        "phrase_quiz": {"question": "What does today's phrase mean?",
-                        "options": quiz_options, "answer": answer_at},
+        "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
 
 def advice(t):
@@ -461,6 +478,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     best = max(days, key=lambda d: d["score"])
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
+            "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
             "location": {"label": label, "timezone": tz_name,
@@ -669,6 +687,14 @@ border:1px solid rgba(255,255,255,.45)}
 font-size:14.5px;padding:9px 16px}
 .quiz button.correct{background:#2e9e5b;border-color:#2e9e5b}
 .quiz button.wrong{background:rgba(190,40,40,.75);border-color:transparent}
+.review{margin-top:18px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
+.review .item{display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+padding:8px 0;border-bottom:1px solid rgba(255,255,255,.12)}
+.review .item:last-child{border-bottom:0}
+.review .en{font-weight:700}
+.review button{background:rgba(255,255,255,.18);color:#fff;
+border:1px solid rgba(255,255,255,.5);font-size:13px;padding:6px 12px}
+.review .meaning{flex-basis:100%}
 ul{margin:8px 0;padding-left:20px;line-height:1.65}
 a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
 .plan{list-style:none;margin:6px 0 14px;padding:0}
@@ -787,7 +813,13 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div id="quizbox"><p style="margin:16px 0 0"><b>🎓 Quick check</b>
 <span class="muted">— what does it mean? Translation stays hidden until you answer.</span></p>
 <div class="quiz" id="quiz"></div>
-<div class="muted" id="quizfeedback" aria-live="polite"></div></div></div>
+<div class="muted" id="quizfeedback" aria-live="polite"></div></div>
+<div class="review" id="reviewbox" style="display:none">
+<p style="margin:0"><b>🔁 Review deck</b>
+<span class="muted">— the last few days' phrases, back for a recall check.
+Say the meaning in your head first, then reveal it. Miss today's quiz and
+that phrase resurfaces here tomorrow.</span></p>
+<div id="review"></div></div></div>
 
 <div class="card"><h3>🌅 After sunset — teach the agent</h3>
 <p class="muted">Saw the sky? Rate what you actually got. Ratings stay in your
@@ -911,7 +943,7 @@ async function load(){
    (VISITOR?' · not stored':'');
   $('savebtn').disabled=VISITOR;
   $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
-  render(j.today,0); hist();
+  render(j.today,0); renderReview(j.phrase_review); hist();
   if(!TICKING){TICKING=true;setInterval(tick,1000);}
  }catch(e){
   $('locstatus').textContent='';
@@ -1131,7 +1163,8 @@ function renderQuiz(){
   else b.onclick=()=>answerQuiz(i,b);
   box.appendChild(b);});
  const score=JSON.parse(quizStore('ghc-quiz-score')||'{"c":0,"n":0}');
- if(done!==null)fb.textContent=(Number(done)===q.answer?'✅ Correct! ':'💡 Not quite — the green one is right. ')
+ if(done!==null)fb.textContent=(Number(done)===q.answer?'✅ Correct! '
+  :'💡 Not quite — the green one is right. This phrase resurfaces in tomorrow’s review deck. ')
   +`Your phrase score: ${score.c}/${score.n} · come back tomorrow for a new one.`;
 }
 function answerQuiz(i,btn){
@@ -1171,7 +1204,31 @@ function saveRating(){
  try{localStorage.setItem('ghc-ratings',JSON.stringify(r));}catch(e){}
  renderRating();
 }
-function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
+// Review deck: past phrases rebuilt by the agent from the date alone.
+// Recall first, reveal second — the meaning stays hidden until tapped.
+function renderReview(items){
+ const box=$('reviewbox'), el=$('review');
+ if(!items||!items.length){box.style.display='none';return;}
+ box.style.display=''; el.innerHTML='';
+ items.forEach(p=>{
+  const row=document.createElement('div'); row.className='item';
+  const when=document.createElement('span'); when.className='muted';
+  when.textContent=(p.days_ago===1?'Yesterday':p.days_ago+' days ago')+' · '+p.date.slice(5);
+  const en=document.createElement('span'); en.className='en'; en.textContent=p.en;
+  const hear=document.createElement('button'); hear.textContent='🔊';
+  hear.setAttribute('aria-label','Hear: '+p.en);
+  hear.onclick=()=>speakText(p.en);
+  const reveal=document.createElement('button'); reveal.textContent='Show meaning';
+  const meaning=document.createElement('div');
+  meaning.className='meaning muted'; meaning.style.display='none';
+  meaning.textContent=`${p.zh} · ${p.pronunciation} · ${p.note} · e.g. “${p.example}”`;
+  reveal.onclick=()=>{const show=meaning.style.display==='none';
+   meaning.style.display=show?'':'none';
+   reveal.textContent=show?'Hide meaning':'Show meaning';};
+  row.append(when,en,hear,reveal,meaning); el.appendChild(row);});
+}
+function speakText(text){const u=new SpeechSynthesisUtterance(text);u.lang='en-GB';speechSynthesis.speak(u)}
+function speak(){speakText(T.phrase.en)}
 load();
 </script></html>"""
 
