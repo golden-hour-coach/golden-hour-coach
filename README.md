@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- One-tap "Add to calendar (.ics)": leave-by → afterglow event with the full plan, compass direction, phrase and a 10-minute reminder, generated in the browser
 - Tonight's plan timeline (leave → arrive → golden hour → sunset → head home; a stay-home variant on poor days) with one-tap copy for sharing
 - Visitor location + preset cities (London / New York / Tokyo / Sydney), per-place cache, IANA timezones with correct DST offsets; visitor coordinates never reach the journal
 - Real trend score (is low cloud clearing into sunset?), not a constant

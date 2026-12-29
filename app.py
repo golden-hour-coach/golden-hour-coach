@@ -204,6 +204,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                       else "unhealthy for sensitive groups" if a[0] <= 150 else "unhealthy"),
         "best_window": f"{best_start:%H:%M}–{best_end:%H:%M}",
         "best_start_iso": best_start.isoformat(), "best_end_iso": best_end.isoformat(),
+        "leave_iso": leave.isoformat(), "sunset_iso": sunset_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2]},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
@@ -426,7 +427,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
-<button onclick="copyPlan(this)">📋 Copy plan</button></div>
+<button onclick="copyPlan(this)">📋 Copy plan</button>
+<button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button></div>
 
 <div class="grid" id="stats"></div>
 
@@ -548,6 +550,26 @@ async function copyPlan(btn){
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
  setTimeout(()=>btn.textContent='📋 Copy plan',2000);
+}
+function downloadIcs(btn){
+ const utc=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
+ const esc=s=>s.replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\n/g,'\\n');
+ const start=new Date(T.score>=40?T.leave_iso:T.best_start_iso), end=new Date(T.best_end_iso);
+ const desc=[`Sunset score ${T.score}/100 — ${T.verdict}. Face ${T.compass_degrees}° ${T.compass}.`,
+  ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
+  `F1 phrase: “${T.phrase.en}”`].join('\n');
+ const ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Golden Hour Coach//EN','BEGIN:VEVENT',
+  'UID:golden-hour-'+T.date+'-'+T.score+'@golden-hour-coach','DTSTAMP:'+utc(new Date()),
+  'DTSTART:'+utc(start),'DTEND:'+utc(end),
+  'SUMMARY:'+esc(`🌇 Golden hour ${T.score}/100 — ${T.spot.name}`),
+  'DESCRIPTION:'+esc(desc),'LOCATION:'+esc(T.spot.name),
+  'BEGIN:VALARM','TRIGGER:-PT10M','ACTION:DISPLAY','DESCRIPTION:Leave for golden hour','END:VALARM',
+  'END:VEVENT','END:VCALENDAR'].join('\r\n');
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([ics],{type:'text/calendar'}));
+ a.download='golden-hour-'+T.date+'.ics'; a.click(); URL.revokeObjectURL(a.href);
+ btn.textContent='✅ Calendar file saved';
+ setTimeout(()=>btn.textContent='🗓️ Add to calendar (.ics)',2000);
 }
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();
