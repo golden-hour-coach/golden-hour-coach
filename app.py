@@ -245,6 +245,47 @@ def advice(t):
         out.append(f"Windy ({t['wind_kmh']} km/h) — allow extra time cycling back.")
     return out
 
+PART_MAX = {"mid_high_cloud": 35, "low_cloud": 25, "clear_west": 20,
+            "visibility": 15, "trend": 5}
+PART_WHY = {
+    "mid_high_cloud": "not enough mid/high cloud to catch the colour",
+    "low_cloud": "low cloud sitting in front of the sun",
+    "clear_west": "rain risk toward the sunset",
+    "visibility": "haze dulling the light",
+    "trend": "cloud building rather than clearing into sunset",
+}
+
+def agent_call(days):
+    """The agent's one-line decision for today, with its reasoning — and,
+    on a poor day, the better day this week it would save the trip for."""
+    t = days[0]
+    best = max(days, key=lambda d: d["score"])
+    weak = max(PART_MAX, key=lambda k: PART_MAX[k] - t["score_parts"][k])
+    if t["score"] >= 80:
+        decision, headline = "GO", "Drop what you're doing — this is the evening."
+    elif t["score"] >= 60:
+        decision, headline = "GO", "Worth heading out for this one."
+    elif t["score"] >= 40:
+        decision, headline = "MAYBE", "Only if you're already out and about."
+    else:
+        decision, headline = "SKIP", "Save the ride — tonight won't deliver."
+    reasons = []
+    if t["fire_cloud"] == "high":
+        reasons.append("fire-cloud setup looks strong")
+    if t["score"] < 80:
+        reasons.append("main drag: " + PART_WHY[weak])
+    if t["us_aqi"] is not None and t["us_aqi"] > 100:
+        reasons.append(f"air quality is {t['aqi_label']} (US AQI {t['us_aqi']})")
+    detail = "; ".join(reasons).capitalize() + "." if reasons else ""
+    better = None
+    if best["date"] != t["date"] and best["score"] >= t["score"] + 15:
+        better = {"date": best["date"], "score": best["score"],
+                  "sunset": best["sunset"], "leave_by": best["leave_by"]}
+        detail += (f" Better bet: {best['date'][5:]} scores {best['score']}/100"
+                   f" — leave by {best['leave_by']} that day.")
+    return {"decision": decision, "headline": headline, "detail": detail.strip(),
+            "limiting_factor": weak, "better_day": better}
+
 def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
     w, aqi, cached_at = fetch_all(lat, lon, tz_name)
     tz = tzinfo_for(tz_name, tz_offset)
@@ -253,7 +294,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     for d in days:
         d["advice"] = advice(d)
     best = max(days, key=lambda d: d["score"])
-    return {"today": today, "week": days,
+    return {"today": today, "week": days, "agent_call": agent_call(days),
             "best_day": {"date": best["date"], "score": best["score"]},
             "location": {"label": label, "timezone": tz_name,
                          "mode": "home" if (lat, lon, tz_name) == (LAT, LON, TZ_NAME) else "visitor"},
@@ -404,6 +445,13 @@ a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
 .plan li{display:flex;gap:14px;align-items:baseline;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.16)}
 .plan li:last-child{border-bottom:0}
 .plan time{font-weight:800;font-variant-numeric:tabular-nums;min-width:52px}
+.call{display:flex;gap:16px;align-items:center}
+.pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
+background:#ffd166;color:#5b2140;white-space:nowrap}
+.pill.maybe{background:rgba(255,255,255,.85)}
+.pill.skip{background:rgba(0,0,0,.4);color:#fff}
+.call .head{font-size:19px;font-weight:700}
+@media(max-width:640px){.call{flex-direction:column;text-align:center}}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -419,6 +467,12 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <button onclick="preset(this,-33.87,151.21,'Australia/Sydney','Sydney')">Sydney</button>
  <button onclick="preset(this,null,null,null,'Demo location')">Demo location</button>
  <span class="muted" id="locstatus">Showing the demo location — try yours; coordinates are rounded, never stored or journalled.</span>
+</div>
+
+<div class="card call" id="callcard" style="display:none">
+ <div class="pill" id="decision"></div>
+ <div><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
+ <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div></div>
 </div>
 
 <div class="card hero">
@@ -528,6 +582,12 @@ async function load(){
   const j=await (await fetch('/api/today'+LOC)).json();
   if(j.error) throw new Error(j.error);
   WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
+  if(j.agent_call){const c=j.agent_call;
+   $('callcard').style.display='flex';
+   $('decision').textContent=c.decision;
+   $('decision').className='pill'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
+   $('callhead').textContent=c.headline;
+   $('calldetail').textContent=c.detail;}
   $('locstatus').textContent='Showing '+(j.location?j.location.label:'demo location')+
    (j.location?' ('+j.location.timezone+')':'')+' · data '+j.data_age_minutes+' min old'+
    (VISITOR?' · not stored':'');
