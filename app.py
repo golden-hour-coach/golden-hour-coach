@@ -711,7 +711,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <ol class="plan" id="plan"></ol>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
-<button onclick="downloadShare(this)">🎴 Share card (.svg)</button></div>
+<button onclick="downloadShare(this)">🎴 Share card (.svg)</button>
+<button id="remindBtn" onclick="scheduleReminder(this)">🔔 Remind me to leave</button>
+<div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
 <div class="grid" id="stats"></div>
 
@@ -820,6 +822,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
+ renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
  renderQuiz();
@@ -935,6 +938,60 @@ function downloadIcs(btn){
  a.download='golden-hour-'+T.date+'.ics'; a.click(); URL.revokeObjectURL(a.href);
  btn.textContent='✅ Calendar file saved';
  setTimeout(()=>btn.textContent='🗓️ Add to calendar (.ics)',2000);
+}
+// Leave-by nudge: an opt-in browser notification at the agent's leave-by
+// time (or best-window start on a stay-home day). No account, no push
+// server, nothing leaves the browser — but the tab must stay open, and
+// the status line says so rather than promising a push it can't send.
+let _remindTimer=null,_remindKey=null,_remindLabel='';
+function remindTarget(){
+ return T.score>=40?{at:new Date(T.leave_iso),when:T.leave_by,
+   verb:'leave for '+T.spot.name}
+  :{at:new Date(T.best_start_iso),when:T.best_window.split('–')[0],
+   verb:'glance '+T.compass_degrees+'° '+T.compass+' from a window'};}
+function renderReminder(){
+ const btn=$('remindBtn'),st=$('remindStatus'); if(!btn||!T)return;
+ if(_remindKey===T.date){btn.textContent='🔕 Cancel reminder';
+  st.textContent='🔔 Reminder set — I’ll nudge you at '+_remindLabel+
+   '. Keep this tab open; for a closed-tab nudge use the calendar file.';}
+ else{btn.textContent='🔔 Remind me to leave';
+  if(_remindKey)st.textContent='🔔 A reminder is already set for '+_remindKey.slice(5)+
+   ' at '+_remindLabel+' (tap a day, then the button, to move it).';
+  else st.textContent='';}
+}
+function fireReminder(verb,snap){
+ const title='🌇 Golden Hour Coach — time to '+verb.split(' ')[0];
+ const body='Sunset '+snap.sunset+' · score '+snap.score+'/100 · face '+
+  snap.degrees+'° '+snap.compass+'. Time to '+verb+'.';
+ try{const n=new Notification(title,{body,tag:'golden-hour-'+snap.date});
+  n.onclick=()=>{window.focus();n.close();};}catch(e){}
+ $('remindStatus').textContent='🌇 '+body;
+ _remindTimer=null;_remindKey=null;$('remindBtn').textContent='🔔 Remind me to leave';
+}
+async function scheduleReminder(btn){
+ const st=$('remindStatus'),{at,when,verb}=remindTarget(),now=new Date();
+ if(_remindKey===T.date&&_remindTimer){clearTimeout(_remindTimer);
+  _remindTimer=null;_remindKey=null;renderReminder();
+  st.textContent='Reminder cancelled.';return;}
+ if(at<=now){
+  st.textContent=now<=new Date(T.best_end_iso)
+   ?'🌇 It’s already time — '+verb+' now (best window '+T.best_window+').'
+   :'That moment has passed for '+T.date.slice(5)+' — pick a future day above and set the reminder there.';
+  return;}
+ if(!('Notification' in window)){
+  st.textContent='This browser has no notifications — the calendar (.ics) button above is your nudge instead.';
+  return;}
+ let perm=Notification.permission;
+ if(perm==='default'){try{perm=await Notification.requestPermission();}catch(e){}}
+ if(perm!=='granted'){
+  st.textContent='Notifications are blocked for this site — allow them in your browser settings, or use the calendar (.ics) button.';
+  return;}
+ if(_remindTimer)clearTimeout(_remindTimer);
+ _remindKey=T.date;_remindLabel=when+' on '+T.date.slice(5);
+ const snap={date:T.date,sunset:T.sunset,score:T.score,
+  degrees:T.compass_degrees,compass:T.compass};
+ _remindTimer=setTimeout(()=>fireReminder(verb,snap),at-now);
+ renderReminder();
 }
 function downloadShare(btn){
  const a=document.createElement('a');
