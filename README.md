@@ -22,7 +22,7 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/api/history` · `/health`
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health`
 
 ## Box connector
 
@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Share card: a 1200×630 SVG drawn from the same forecast (gradient saturates with the score, cloud bands track the layers, sun at the compass direction, GO/MAYBE/SKIP pill, phrase) for whichever day is selected — one-tap download, also the page's `og:image`; no coordinates ever appear on it
 - Photo coach: tonight's shot list generated from the same forecast — foreground/exposure advice on good evenings, fire-cloud afterglow timing, low-cloud gap watching, rain reflections, wind bracing and haze silhouettes when those apply
 - Sky preview: a simulated sunset sky rendered from the forecast — gradient saturates with the score, cloud bands track high/mid/low cover, the sun disc sits at the compass direction and dims behind low cloud, with an honest caption
 - The agent's call: a GO / MAYBE / SKIP decision banner with its reasoning (main drag on the score, fire-cloud setup, air quality) and, on a poor day, the better day this week to save the trip for

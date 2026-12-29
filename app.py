@@ -9,6 +9,7 @@ Box token. Configure your own coordinates via HOME_LAT / HOME_LON /
 HOME_TZ / HOME_TZ_OFFSET environment variables. Stdlib only.
 """
 import json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
+from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone, timedelta, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 try:
@@ -339,6 +340,46 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "data_age_minutes": round((time.time() - cached_at) / 60) if cached_at else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
 
+def share_svg(result, day_index=0):
+    """A 1200x630 share card for one day, drawn from the same forecast:
+    gradient saturates with the score, cloud bands track the layers, the
+    sun sits at the compass direction. No coordinates ever appear on it."""
+    t = result["week"][day_index]
+    s = t["score"] / 100
+    def mix(a, b):
+        return "rgb(%s)" % ",".join(str(round(a[i] + (b[i] - a[i]) * s)) for i in range(3))
+    c = t["clouds"]
+    sun_x = round(120 + 960 * max(0, min(1, (t["compass_degrees"] - 180) / 120)))
+    decision = "GO" if t["score"] >= 60 else "MAYBE" if t["score"] >= 40 else "SKIP"
+    label = xml_escape(result["location"]["label"])
+    phrase = xml_escape(t["phrase"]["en"][:64])
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="system-ui,-apple-system,sans-serif">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+<stop offset="0" stop-color="{mix((72,86,112),(34,14,80))}"/>
+<stop offset=".52" stop-color="{mix((126,130,140),(168,42,91))}"/>
+<stop offset=".82" stop-color="{mix((172,168,158),(247,140,60))}"/>
+<stop offset="1" stop-color="{mix((150,140,128),(255,196,86))}"/>
+</linearGradient>
+<radialGradient id="sun"><stop offset="0" stop-color="#fffbe8"/>
+<stop offset=".55" stop-color="#ffe29a"/><stop offset="1" stop-color="#ffaa3c" stop-opacity="0"/>
+</radialGradient></defs>
+<rect width="1200" height="630" fill="url(#sky)"/>
+<ellipse cx="600" cy="150" rx="720" ry="42" fill="#ffffff" opacity="{c['high'] / 130:.2f}"/>
+<ellipse cx="600" cy="285" rx="720" ry="54" fill="#ffb096" opacity="{c['mid'] / 120:.2f}"/>
+<circle cx="{sun_x}" cy="470" r="120" fill="url(#sun)" opacity="{max(.15, 1 - c['low'] / 120):.2f}"/>
+<ellipse cx="600" cy="455" rx="720" ry="66" fill="#342a4c" opacity="{c['low'] / 115:.2f}"/>
+<rect y="520" width="1200" height="110" fill="#140823" opacity=".72"/>
+<text x="64" y="96" font-size="44" font-weight="800" fill="#ffffff">🌇 Golden Hour Coach</text>
+<text x="64" y="140" font-size="27" fill="#ffffff" opacity=".88">{t['date']} · {label}</text>
+<text x="64" y="330" font-size="150" font-weight="850" fill="#ffffff">{t['score']}<tspan font-size="52" opacity=".8">/100</tspan></text>
+<rect x="66" y="362" width="150" height="54" rx="27" fill="#ffd166"/>
+<text x="141" y="399" font-size="28" font-weight="850" text-anchor="middle" fill="#5b2140">{decision}</text>
+<text x="238" y="399" font-size="34" font-weight="700" fill="#ffffff">{xml_escape(t['verdict'])}</text>
+<text x="64" y="472" font-size="30" fill="#ffffff">Sunset {t['sunset']} · best {xml_escape(t['best_window'])} · face {t['compass_degrees']}° {t['compass']} · leave by {t['leave_by']}</text>
+<text x="64" y="572" font-size="27" font-style="italic" fill="#ffe3a3">🏎️ “{phrase}”</text>
+<text x="64" y="608" font-size="21" fill="#ffffff" opacity=".75">A personal agent on a Fly Sprite · data: Open-Meteo</text>
+</svg>"""
+
 # ---- Box journal via Sprites connector gateway (Sprite never holds token) ----
 def _gateway():
     gw = os.environ.get("CONNECTOR_GATEWAY_URL", "").rstrip("/")
@@ -434,6 +475,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta property="og:title" content="Golden Hour Coach 🌇">
 <meta property="og:description" content="My personal agent living on a Fly Sprite — sunset score, compass direction, viewing spot, F1 phrase, Box journal via a Sprites connector.">
 <meta property="og:type" content="website">
+<meta property="og:image" content="/share.svg">
 <meta name="twitter:card" content="summary">
 <meta name="theme-color" content="#8a2a5b">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌇</text></svg>">
@@ -568,7 +610,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
-<button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button></div>
+<button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
+<button onclick="downloadShare(this)">🎴 Share card (.svg)</button></div>
 
 <div class="grid" id="stats"></div>
 
@@ -592,7 +635,7 @@ the Sprite never holds the Box token.</p>
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -620,7 +663,7 @@ function renderSky(){
   +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`:'')
   +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
 }
-function render(d){ T=d;
+function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
  $('arc').style.strokeDashoffset=490*(1-T.score/100);
@@ -652,7 +695,7 @@ function render(d){ T=d;
    <div>${h.is_sunset_hour?'🌇 ':''}${h.time}</div>
    <div class="muted">${h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
  $('week').innerHTML=WEEK.map((w,i)=>
-  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}])">${w.date.slice(5)}<b>${w.score}</b>
+  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}],${i})">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  $('phrase').textContent=T.phrase.en;
@@ -677,7 +720,7 @@ async function load(){
    (VISITOR?' · not stored':'');
   $('savebtn').disabled=VISITOR;
   $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
-  render(j.today); hist();
+  render(j.today,0); hist();
   if(!TICKING){TICKING=true;setInterval(tick,1000);}
  }catch(e){
   $('locstatus').textContent='';
@@ -769,6 +812,13 @@ function downloadIcs(btn){
  btn.textContent='✅ Calendar file saved';
  setTimeout(()=>btn.textContent='🗓️ Add to calendar (.ics)',2000);
 }
+function downloadShare(btn){
+ const a=document.createElement('a');
+ a.href='/share.svg'+LOC+(LOC?'&':'?')+'day='+SEL;
+ a.download='golden-hour-'+T.date+'.svg'; a.click();
+ btn.textContent='✅ Share card saved';
+ setTimeout(()=>btn.textContent='🎴 Share card (.svg)',2000);
+}
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();
 </script></html>"""
@@ -790,7 +840,7 @@ def assess_from_query(query):
     return assess(lat, lon, tz_name, label=label)
 
 class H(BaseHTTPRequestHandler):
-    def _send(self, body, ct="application/json", status=200):
+    def _send(self, body, ct="application/json", status=200, headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
         elif isinstance(body, str):
@@ -798,6 +848,8 @@ class H(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -808,6 +860,17 @@ class H(BaseHTTPRequestHandler):
                 self._send({"ok": True})
             elif parsed.path == "/api/today":
                 self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)))
+            elif parsed.path == "/share.svg":
+                query = urllib.parse.parse_qs(parsed.query)
+                try:
+                    day = int(query.get("day", ["0"])[0])
+                except ValueError:
+                    raise ValueError("day must be a number")
+                if not 0 <= day <= 6:
+                    raise ValueError("day out of range")
+                self._send(share_svg(assess_from_query(query), day),
+                           "image/svg+xml; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=300"})
             elif parsed.path == "/api/history":
                 now = datetime.now(TZ)
                 nxt = now.replace(hour=12, minute=30, second=0, microsecond=0)
