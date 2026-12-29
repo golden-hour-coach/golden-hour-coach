@@ -8,9 +8,13 @@ journal to Box through a Sprites connector — so the Sprite never holds the
 Box token. Configure your own coordinates via HOME_LAT / HOME_LON /
 HOME_TZ / HOME_TZ_OFFSET environment variables. Stdlib only.
 """
-import json, math, os, threading, time, urllib.request, urllib.parse, urllib.error
+import json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
 from datetime import datetime, timezone, timedelta, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+try:
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover
+    ZoneInfo = None
 
 LAT = float(os.environ.get("HOME_LAT", "0"))
 LON = float(os.environ.get("HOME_LON", "0"))
@@ -44,36 +48,63 @@ PHRASES = [
     ("History is made here today.", "今天在这里创造了历史。", "history is made = a historic moment", "/ˈhɪstri ɪz meɪd/", "History is made here today."),
 ]
 
-_cache = {"at": 0, "data": None}
+_caches = {}  # (lat, lon, tz_name) -> {"at": ts, "data": (weather, aqi)}
 _lock = threading.Lock()
+_TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
 
 def _get(url):
     with urllib.request.urlopen(url, timeout=20) as r:
         return json.load(r)
 
-def fetch_all():
-    with _lock:
-        if _cache["data"] and time.time() - _cache["at"] < 1800:
-            return _cache["data"]
+def tzinfo_for(tz_name, tz_offset=None):
+    """IANA zone if available (correct DST offsets), else a fixed offset."""
+    if ZoneInfo is not None and tz_name:
         try:
-            return _fetch_fresh()
+            return ZoneInfo(tz_name)
         except Exception:
-            if _cache["data"]:  # stale-while-error: keep serving last good data
-                return _cache["data"]
-            raise
+            pass
+    if tz_offset is not None:
+        return timezone(timedelta(hours=tz_offset))
+    return TZ
 
-def _fetch_fresh():
+def fetch_all(lat=LAT, lon=LON, tz_name=TZ_NAME):
+    """Weather + AQI for a place, cached 60 min per rounded location.
+
+    Visitor coordinates are only used for this lookup and the in-memory
+    cache key (rounded to ~1 km); they are never written to the journal.
+    """
+    key = (round(lat, 2), round(lon, 2), tz_name)
+    with _lock:
+        entry = _caches.get(key)
+        if entry and time.time() - entry["at"] < 3600:
+            return entry["data"] + (entry["at"],)
+        try:
+            data = _fetch_fresh(key[0], key[1], tz_name)
+        except Exception:
+            if entry:  # stale-while-error: keep serving last good data
+                return entry["data"] + (entry["at"],)
+            raise
+        if len(_caches) >= 24:  # bound memory: drop the oldest entry
+            _caches.pop(min(_caches, key=lambda k: _caches[k]["at"]), None)
+        _caches[key] = {"at": time.time(), "data": data}
+        return data + (_caches[key]["at"],)
+
+def _fetch_fresh(lat, lon, tz_name):
         for attempt in range(2):
             try:
-                return _fetch_once()
+                return _fetch_once(lat, lon, tz_name)
+            except urllib.error.HTTPError as e:
+                if e.code == 429 or attempt:  # rate-limited: back off, don't retry
+                    raise
+                time.sleep(2)
             except Exception:
                 if attempt:
                     raise
                 time.sleep(2)
 
-def _fetch_once():
+def _fetch_once(lat, lon, tz_name):
     q = urllib.parse.urlencode({
-        "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
+        "latitude": lat, "longitude": lon, "timezone": tz_name,
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
                   "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m",
         "daily": "sunset,sunrise", "forecast_days": 7})
@@ -81,26 +112,24 @@ def _fetch_once():
     aqi = {}
     try:
         q2 = urllib.parse.urlencode({
-            "latitude": LAT, "longitude": LON, "timezone": TZ_NAME,
+            "latitude": lat, "longitude": lon, "timezone": tz_name,
             "hourly": "us_aqi,pm2_5", "forecast_days": 7})
         a = _get(f"https://air-quality-api.open-meteo.com/v1/air-quality?{q2}")
         aqi = {t: (a["hourly"]["us_aqi"][i], a["hourly"]["pm2_5"][i])
                for i, t in enumerate(a["hourly"]["time"])}
     except Exception:
         pass
-    data = (w, aqi)
-    _cache.update(at=time.time(), data=data)
-    return data
+    return (w, aqi)
 
-def sunset_azimuth(d):
+def sunset_azimuth(d, lat=LAT):
     decl = math.radians(-23.44 * math.cos(math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
-    cos_az = math.sin(decl) / max(0.2, math.cos(math.radians(LAT)))
+    cos_az = math.sin(decl) / max(0.2, math.cos(math.radians(lat)))
     return round(360 - math.degrees(math.acos(max(-1, min(1, cos_az)))))
 
 COMPASS8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 COMPASS8_ZH = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
-def score_day(w, aqi, di):
+def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
     hour = int(sunset[11:13])
@@ -128,11 +157,11 @@ def score_day(w, aqi, di):
         score = min(score, 39)
     score = max(0, min(100, score))
     d = date.fromisoformat(day)
-    az = sunset_azimuth(d)
+    az = sunset_azimuth(d, lat)
     spot = SPOTS[d.timetuple().tm_yday % len(SPOTS)]
     phrase = PHRASES[d.timetuple().tm_yday % len(PHRASES)]
     a = aqi.get(f"{day}T{hour:02d}:00", (None, None))
-    sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=TZ)
+    sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
     best_start = sunset_dt - timedelta(minutes=17)
     best_end = sunset_dt + timedelta(minutes=18)
     leave = best_start - timedelta(minutes=spot[2] + 10)
@@ -183,17 +212,20 @@ def advice(t):
         out.append(f"Windy ({t['wind_kmh']} km/h) — allow extra time cycling back.")
     return out
 
-def assess():
-    w, aqi = fetch_all()
-    days = [score_day(w, aqi, di) for di in range(len(w["daily"]["sunset"]))]
+def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
+    w, aqi, cached_at = fetch_all(lat, lon, tz_name)
+    tz = tzinfo_for(tz_name, tz_offset)
+    days = [score_day(w, aqi, di, lat, tz) for di in range(len(w["daily"]["sunset"]))]
     today = days[0]
     for d in days:
         d["advice"] = advice(d)
     best = max(days, key=lambda d: d["score"])
     return {"today": today, "week": days,
             "best_day": {"date": best["date"], "score": best["score"]},
-            "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
-            "data_age_minutes": round((time.time() - _cache["at"]) / 60) if _cache["at"] else 0,
+            "location": {"label": label, "timezone": tz_name,
+                         "mode": "home" if (lat, lon, tz_name) == (LAT, LON, TZ_NAME) else "visitor"},
+            "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
+            "data_age_minutes": round((time.time() - cached_at) / 60) if cached_at else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
 
 # ---- Box journal via Sprites connector gateway (Sprite never holds token) ----
@@ -320,6 +352,11 @@ border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
 button{background:#fff;color:#7a2e5a;border:0;border-radius:99px;padding:11px 20px;font-weight:750;cursor:pointer;font-size:15px}
 button:hover{transform:translateY(-1px)}
+button:disabled{opacity:.45;cursor:default;transform:none}
+.loc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 4px}
+.loc button{padding:8px 14px;font-size:13.5px;background:rgba(255,255,255,.18);color:#fff;
+border:1px solid rgba(255,255,255,.45)}
+.loc button.on{background:#fff;color:#7a2e5a}
 .phrase{font-size:23px;font-weight:700;line-height:1.35}
 ul{margin:8px 0;padding-left:20px;line-height:1.65}
 a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
@@ -330,6 +367,15 @@ a{color:#ffe3a3}.hist{font-size:14px;line-height:1.9}
 <h1><span class="sun">🌇</span> Golden Hour Coach</h1>
 <p class="sub">A personal agent living on a Fly Sprite — scores today's sunset, points your compass,
 plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites connector.</p>
+<div class="loc" id="locbar">
+ <button onclick="useMyLocation(this)">📍 Use my location</button>
+ <button onclick="preset(this,51.51,-0.13,'Europe/London','London')">London</button>
+ <button onclick="preset(this,40.71,-74.01,'America/New_York','New York')">New York</button>
+ <button onclick="preset(this,35.68,139.69,'Asia/Tokyo','Tokyo')">Tokyo</button>
+ <button onclick="preset(this,-33.87,151.21,'Australia/Sydney','Sydney')">Sydney</button>
+ <button onclick="preset(this,null,null,null,'Demo location')">Demo location</button>
+ <span class="muted" id="locstatus">Showing the demo location — try yours; coordinates are rounded, never stored or journalled.</span>
+</div>
 
 <div class="card hero">
  <div class="gauge"><svg width="180" height="180">
@@ -369,13 +415,13 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <p class="muted">The agent runs itself daily at 12:30 and saves the journal to Box —
 the Sprite never holds the Box token.</p>
 <div class="hist" id="hist">…</div>
-<p><button onclick="save()">Score now &amp; save journal</button> <span class="muted" id="saved"></span></p></div>
+<p><button id="savebtn" onclick="save()">Score now &amp; save journal</button> <span class="muted" id="saved"></span></p></div>
 
 <p class="muted">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function render(d){ T=d;
@@ -410,16 +456,37 @@ function render(d){ T=d;
  tick();
 }
 async function load(){
+ $('locstatus').textContent='Loading…';
  try{
-  const j=await (await fetch('/api/today')).json();
+  const j=await (await fetch('/api/today'+LOC)).json();
   if(j.error) throw new Error(j.error);
-  WEEK=j.week; BEST=j.best_day; render(j.today); hist();
-  setInterval(tick,1000);
+  WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
+  $('locstatus').textContent='Showing '+(j.location?j.location.label:'demo location')+
+   (j.location?' ('+j.location.timezone+')':'')+' · data '+j.data_age_minutes+' min old'+
+   (VISITOR?' · not stored':'');
+  $('savebtn').disabled=VISITOR;
+  $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
+  render(j.today); hist();
+  if(!TICKING){TICKING=true;setInterval(tick,1000);}
  }catch(e){
+  $('locstatus').textContent='';
   $('verdict').textContent='⚠️ Weather data is taking a break';
   $('meta').innerHTML='The agent will retry automatically. <button onclick="load()">Retry now</button>';
  }
 }
+function mark(btn){document.querySelectorAll('#locbar button').forEach(b=>b.classList.remove('on'));
+ if(btn)btn.classList.add('on');}
+function preset(btn,lat,lon,tz,label){mark(btn);
+ LOC=lat===null?'':'?'+new URLSearchParams({lat,lon,tz,label}); load();}
+function useMyLocation(btn){mark(btn);
+ if(!navigator.geolocation){$('locstatus').textContent='Geolocation is not available in this browser.';return;}
+ $('locstatus').textContent='Asking your browser for location…';
+ navigator.geolocation.getCurrentPosition(p=>{
+  const lat=p.coords.latitude.toFixed(2), lon=p.coords.longitude.toFixed(2); // ~1 km, on purpose
+  const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+  LOC='?'+new URLSearchParams({lat,lon,tz,label:'Your location'}); load();
+ },()=>{$('locstatus').textContent='Location permission declined — pick a city instead.';},
+ {timeout:10000});}
 function tick(){
  if(!T)return;
  const fmt=s=>`${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
@@ -449,25 +516,42 @@ function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB
 load();
 </script></html>"""
 
+def assess_from_query(query):
+    """Home assessment by default; ?lat&lon&tz&label for a visitor's place."""
+    if "lat" not in query and "lon" not in query:
+        return assess()
+    try:
+        lat = float(query["lat"][0]); lon = float(query["lon"][0])
+    except (KeyError, IndexError, ValueError):
+        raise ValueError("lat and lon must be numbers")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError("lat/lon out of range")
+    tz_name = query.get("tz", ["UTC"])[0]
+    if len(tz_name) > 64 or not _TZ_RE.match(tz_name):
+        raise ValueError("invalid timezone")
+    label = re.sub(r"[^\w \-\.]", "", query.get("label", ["Your location"])[0])[:40] or "Your location"
+    return assess(lat, lon, tz_name, label=label)
+
 class H(BaseHTTPRequestHandler):
-    def _send(self, body, ct="application/json"):
+    def _send(self, body, ct="application/json", status=200):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
         elif isinstance(body, str):
             body = body.encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
         try:
-            if self.path == "/health":
+            if parsed.path == "/health":
                 self._send({"ok": True})
-            elif self.path == "/api/today":
-                self._send(assess())
-            elif self.path == "/api/history":
+            elif parsed.path == "/api/today":
+                self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)))
+            elif parsed.path == "/api/history":
                 now = datetime.now(TZ)
                 nxt = now.replace(hour=12, minute=30, second=0, microsecond=0)
                 if nxt <= now:
@@ -479,10 +563,13 @@ class H(BaseHTTPRequestHandler):
                                       "entries": len(hist)}})
             else:
                 self._send(PAGE, "text/html; charset=utf-8")
+        except ValueError as e:
+            self._send({"error": str(e)}, status=400)
         except Exception as e:
             self._send({"error": str(e)})
 
     def do_POST(self):
+        # Journal always records the agent's home location, never a visitor's.
         try:
             result = assess()
             result["journal"] = save_journal(result["today"])

@@ -10,6 +10,7 @@ Every day it:
 - **Points your compass** — exact degrees to face, with a live compass dial
 - **Plans the ride** — a bike-reachable viewing spot, leave-by time, best-window countdown, clothing/air advice (US AQI + PM2.5 included)
 - **Forecasts the week** — 7-day sunset scores, best day highlighted
+- **Works anywhere** — visitors can use their own location (rounded to ~1 km in the browser, never stored or journalled) or preset cities; the journal always records the agent's home location
 - **Teaches one F1 English commentary phrase** for the ride, with translation, pronunciation, example, and text-to-speech
 - **Journals to Box** through a Sprites connector — the Sprite never holds the Box token; the gateway attaches it. The agent runs itself daily at 12:30 local and saves the journal with no human in the loop, and the page shows journal history.
 
@@ -21,7 +22,7 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess, POST assess + save journal) · `/api/history` · `/health`
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/api/history` · `/health`
 
 ## Box connector
 
@@ -29,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Visitor location + preset cities (London / New York / Tokyo / Sydney), per-place cache, IANA timezones with correct DST offsets; visitor coordinates never reach the journal
 - Real trend score (is low cloud clearing into sunset?), not a constant
 - Countdown in any visitor timezone: before / during / rolls to tomorrow
 - Tap any of the next 7 days to preview its full plan
