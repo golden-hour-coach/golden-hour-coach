@@ -151,6 +151,67 @@ def choose_spot(score, wind, rain, aqi_value, visibility_km):
 COMPASS8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 COMPASS8_ZH = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
+def _score_parts(mh, low, rain, vis, low_before):
+    return {
+        "mid_high_cloud": 35 if 25 <= mh <= 65 else max(0, 35 - abs(mh - 45) // 2),
+        "low_cloud": 25 if low <= 20 else max(0, 25 - (low - 20) // 3),
+        "clear_west": 20 if rain < 20 else max(0, 20 - rain // 5),
+        "visibility": 15 if vis >= 15 else max(0, int(vis)),
+        # trend: is low cloud clearing into sunset? (was low_before 2h earlier)
+        "trend": max(0, min(5, round(2.5 + (low_before - low) / 20))),
+    }
+
+def _score_total(parts, low, rain):
+    score = sum(parts.values())
+    if low >= 80 or rain >= 80:
+        score = min(score, 39)
+    return max(0, min(100, score))
+
+def _decision(score):
+    return "GO" if score >= 60 else "MAYBE" if score >= 40 else "SKIP"
+
+def what_if(score, mh, low, rain, vis, low_before):
+    """Counterfactuals, scored with the exact same formula: what single
+    change would flip (or cement) tonight's call? An agent that shows its
+    work should also show what would change its mind."""
+    scenarios = []
+    def add(label, mh2=mh, low2=low, rain2=rain, vis2=vis):
+        s = _score_total(_score_parts(mh2, low2, rain2, vis2, low_before), low2, rain2)
+        if abs(s - score) >= 3:
+            scenarios.append({"label": label, "score": s, "delta": s - score,
+                              "decision": _decision(s),
+                              "flips": _decision(s) != _decision(score)})
+    if low > 20:
+        add(f"low cloud clears from {low}% to 20%", low2=20)
+    if not 25 <= mh <= 65:
+        add(f"mid/high cloud canvas moves from {mh}% to an ideal 45%", mh2=45)
+    if rain >= 20:
+        add(f"rain risk drops from {rain}% to under 20%", rain2=10)
+    if vis < 15:
+        add(f"visibility improves from {vis:.0f} km to 15 km+", vis2=15)
+    if low < 80:
+        worse = min(80, low + 30)
+        add(f"low cloud thickens from {low}% to {worse}%", low2=worse)
+    if 25 <= mh <= 65:
+        add(f"mid/high canvas fades from {mh}% to 5%", mh2=5)
+    scenarios.sort(key=lambda x: -abs(x["delta"]))
+    scenarios = scenarios[:4]
+    flips = [s for s in scenarios if s["flips"] and s["delta"] > 0]
+    drops = [s for s in scenarios if s["flips"] and s["delta"] < 0]
+    if flips:
+        f = flips[0]
+        headline = (f"If {f['label']}, tonight flips {_decision(score)} → "
+                    f"{f['decision']} ({score} → {f['score']}/100).")
+    elif score >= 60 and drops:
+        f = drops[0]
+        headline = (f"Tonight's GO is fragile: if {f['label']}, it flips to "
+                    f"{f['decision']} ({score} → {f['score']}/100).")
+    elif score >= 60:
+        headline = "No single realistic change flips tonight's GO — the call is robust."
+    else:
+        headline = "No single fix rescues tonight; it would take more than one thing changing."
+    return {"headline": headline, "scenarios": scenarios}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -166,18 +227,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     temp = h["apparent_temperature"][i]
     wind = h["wind_speed_10m"][i] or 0
     mh = max(mid, high)
-    parts = {
-        "mid_high_cloud": 35 if 25 <= mh <= 65 else max(0, 35 - abs(mh - 45) // 2),
-        "low_cloud": 25 if low <= 20 else max(0, 25 - (low - 20) // 3),
-        "clear_west": 20 if rain < 20 else max(0, 20 - rain // 5),
-        "visibility": 15 if vis >= 15 else max(0, int(vis)),
-        # trend: is low cloud clearing into sunset? (was low_before 2h earlier)
-        "trend": max(0, min(5, round(2.5 + (low_before - low) / 20))),
-    }
-    score = sum(parts.values())
-    if low >= 80 or rain >= 80:
-        score = min(score, 39)
-    score = max(0, min(100, score))
+    parts = _score_parts(mh, low, rain, vis, low_before)
+    score = _score_total(parts, low, rain)
     hourly_window = []
     for j in range(max(di * 24, i - 3), min(di * 24 + 24, i + 2)):
         hourly_window.append({
@@ -267,6 +318,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
+        "what_if": what_if(score, mh, low, rain, vis, low_before),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
@@ -597,6 +649,10 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .cloudhour .cols i{width:26%;min-height:2px;border-radius:4px 4px 0 0;display:block}
 .cloudhour.sunset .cols{background:rgba(255,209,102,.22);border-radius:10px 10px 0 0}
 .legend{font-size:12.5px;margin-top:8px}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 4px 0 12px}
+.whatif{margin-top:16px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
+.whatif ul{list-style:none;padding:0;margin:8px 0 0}
+.whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
+.whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
@@ -719,7 +775,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
 <div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
-<div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div></div>
+<div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div>
+<div class="whatif"><b>🔀 What would change my mind</b>
+<div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
 <div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
 
@@ -818,6 +876,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
    <div class="cols"><i style="height:${Math.max(2,h.low)}%;background:#ff7b54"></i><i style="height:${Math.max(2,h.mid)}%;background:#ffd166"></i><i style="height:${Math.max(2,h.high)}%;background:#fff"></i></div>
    <div>${h.is_sunset_hour?'🌇 ':''}${h.time}</div>
    <div class="muted">${h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
+ const wi=T.what_if||{headline:'',scenarios:[]};
+ $('whatifhead').textContent=wi.headline;
+ $('whatif').innerHTML=wi.scenarios.map(s=>
+  `<li><span>${s.delta>0?'▲':'▼'} If ${s.label}</span>`+
+  `<span class="${s.flips?'flip':''}">${T.score} → ${s.score}/100 · ${s.decision}`+
+  `${s.flips?' — flips the call':''}</span></li>`).join('');
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
