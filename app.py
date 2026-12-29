@@ -631,8 +631,11 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
    <text x="18" y="75" fill="#fff" text-anchor="middle">W</text>
    <g id="needle"><polygon points="70,16 78,70 62,70" fill="#ffd166"/>
    <polygon points="70,124 78,70 62,70" fill="rgba(255,255,255,.45)"/></g>
+   <g id="phoneMarker" style="display:none"><polygon points="70,2 76,14 64,14" fill="#7bf1a8"/></g>
    <circle cx="70" cy="70" r="6" fill="#fff"/></svg>
-  <div class="muted" id="compass"></div></div>
+  <div class="muted" id="compass"></div>
+  <p style="margin:10px 0 4px"><button id="livebtn" onclick="startLiveCompass(this)">🧭 Point my phone</button></p>
+  <div class="muted" id="livecompass" aria-live="polite">On a phone, turn until the green marker meets the gold needle.</div></div>
 </div>
 
 <div class="card"><h3>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h3>
@@ -724,6 +727,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('advice').innerHTML=T.advice.map(a=>`<li>${a}</li>`).join('');
  $('needle').setAttribute('transform',`rotate(${T.compass_degrees} 70 70)`);
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
+ if(window._heading!=null)showHeading(window._heading);
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
@@ -746,7 +750,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
    <div>${h.is_sunset_hour?'🌇 ':''}${h.time}</div>
    <div class="muted">${h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
  $('week').innerHTML=WEEK.map((w,i)=>
-  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}],${i})">${w.date.slice(5)}<b>${w.score}</b>
+  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  $('phrase').textContent=T.phrase.en;
@@ -870,6 +874,52 @@ function downloadShare(btn){
  a.download='golden-hour-'+T.date+'.svg'; a.click();
  btn.textContent='✅ Share card saved';
  setTimeout(()=>btn.textContent='🎴 Share card (.svg)',2000);
+}
+// Live phone compass: heading stays in the browser, never sent anywhere.
+let _aligned=false,_liveTimer=null;
+function showHeading(h){
+ window._heading=h;
+ const m=$('phoneMarker'); m.style.display='';
+ m.setAttribute('transform',`rotate(${h.toFixed(0)} 70 70)`);
+ if(!T)return;
+ let d=((T.compass_degrees-h+540)%360)-180; // + = turn right, - = turn left
+ const el=$('livecompass');
+ if(Math.abs(d)<=5){
+  el.textContent=`✅ Aligned — you're facing ${Math.round(h)}°, that's the sunset.`;
+  if(!_aligned&&navigator.vibrate)navigator.vibrate(60);
+  _aligned=true;
+ }else{
+  _aligned=false;
+  el.textContent=`You're facing ${Math.round(h)}° · turn ${d>0?'right':'left'} ${Math.abs(Math.round(d))}° to face the sunset (${T.compass_degrees}°).`;
+ }
+}
+function onOrient(e){
+ let h=null;
+ if(typeof e.webkitCompassHeading==='number'&&!isNaN(e.webkitCompassHeading))h=e.webkitCompassHeading;
+ else if(e.alpha!=null&&(e.absolute||e.type==='deviceorientationabsolute'))h=(360-e.alpha)%360;
+ else if(e.alpha!=null)h=(360-e.alpha)%360;
+ if(h==null)return;
+ if(_liveTimer){clearTimeout(_liveTimer);_liveTimer=null;}
+ // circular smoothing so the marker doesn't jitter around north
+ const prev=window._heading;
+ if(prev!=null){let diff=((h-prev+540)%360)-180;h=(prev+diff*0.35+360)%360;}
+ showHeading(h);
+}
+async function startLiveCompass(btn){
+ const el=$('livecompass');
+ if(!window.DeviceOrientationEvent){el.textContent='No compass sensor in this browser — use the degrees above with your phone compass app.';return;}
+ try{
+  if(typeof DeviceOrientationEvent.requestPermission==='function'){
+   const r=await DeviceOrientationEvent.requestPermission();
+   if(r!=='granted'){el.textContent='Compass permission declined — use the degrees above instead.';return;}
+  }
+ }catch(e){el.textContent='Compass permission was blocked — use the degrees above instead.';return;}
+ window.addEventListener('deviceorientationabsolute',onOrient,true);
+ window.addEventListener('deviceorientation',onOrient,true);
+ btn.textContent='🧭 Compass live — turn slowly';
+ el.textContent='Listening for your compass… hold the phone flat and turn slowly.';
+ _liveTimer=setTimeout(()=>{if(window._heading==null)
+  el.textContent='No compass reading yet (common on desktop) — on a phone, hold it flat away from metal; or use the degrees above.';},3500);
 }
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();
