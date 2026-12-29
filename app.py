@@ -162,6 +162,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     phrase = PHRASES[d.timetuple().tm_yday % len(PHRASES)]
     a = aqi.get(f"{day}T{hour:02d}:00", (None, None))
     sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
+    sunrise_dt = datetime.fromisoformat(w["daily"]["sunrise"][di]).replace(tzinfo=tz)
     best_start = sunset_dt - timedelta(minutes=17)
     best_end = sunset_dt + timedelta(minutes=18)
     leave = best_start - timedelta(minutes=spot[2] + 10)
@@ -205,6 +206,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "best_window": f"{best_start:%H:%M}–{best_end:%H:%M}",
         "best_start_iso": best_start.isoformat(), "best_end_iso": best_end.isoformat(),
         "leave_iso": leave.isoformat(), "sunset_iso": sunset_dt.isoformat(),
+        "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2]},
         "phrase": {"en": phrase[0], "zh": phrase[1], "note": phrase[2],
@@ -423,7 +425,16 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 </div>
 
 <div class="card"><div class="muted">Best window countdown</div>
-<div class="count" id="count">…</div><div class="muted" id="window"></div></div>
+<div class="count" id="count">…</div><div class="muted" id="window"></div>
+<svg viewBox="0 0 320 142" style="width:100%;max-width:460px;display:block;margin:8px auto 0" role="img" aria-label="Sun path from sunrise to sunset, golden hour highlighted">
+ <path d="M25 115 A135 135 0 0 1 295 115" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3" stroke-dasharray="2 6" stroke-linecap="round"/>
+ <path id="goldenArc" fill="none" stroke="#ffd166" stroke-width="8" stroke-linecap="round"/>
+ <line x1="8" y1="115" x2="312" y2="115" stroke="rgba(255,255,255,.45)" stroke-width="1.5"/>
+ <circle id="sunDot" r="9" fill="#fff7d6" stroke="#ffb703" stroke-width="3" cx="25" cy="115"/>
+ <text id="sunriseLabel" x="25" y="136" fill="#fff" text-anchor="middle" font-size="13"></text>
+ <text id="sunsetLabel" x="295" y="136" fill="#fff" text-anchor="middle" font-size="13"></text>
+</svg>
+<div class="muted" id="sunpathLabel" style="text-align:center"></div></div>
 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
@@ -518,8 +529,26 @@ function useMyLocation(btn){mark(btn);
   LOC='?'+new URLSearchParams({lat,lon,tz,label:'Your location'}); load();
  },()=>{$('locstatus').textContent='Location permission declined — pick a city instead.';},
  {timeout:10000});}
+function drawSunPath(){
+ if(!T||!T.sunrise_iso)return;
+ const sr=new Date(T.sunrise_iso), ss=new Date(T.sunset_iso),
+       gs=new Date(T.best_start_iso), now=new Date();
+ const f=t=>Math.max(0,Math.min(1,(t-sr)/(ss-sr)));
+ const pt=v=>{const a=Math.PI*(1-v);
+   return [160+135*Math.cos(a),115-135*Math.sin(a)];};
+ const [gx,gy]=pt(f(gs)), [ex,ey]=pt(1), [nx,ny]=pt(f(now));
+ $('goldenArc').setAttribute('d',`M${gx.toFixed(1)} ${gy.toFixed(1)} A135 135 0 0 1 ${ex} ${ey}`);
+ const dot=$('sunDot'); dot.setAttribute('cx',nx.toFixed(1)); dot.setAttribute('cy',ny.toFixed(1));
+ dot.setAttribute('opacity',now<sr||now>ss?'.45':'1');
+ $('sunriseLabel').textContent='🌅 '+T.sunrise;
+ $('sunsetLabel').textContent='🌇 '+T.sunset;
+ $('sunpathLabel').textContent=now<sr?`Before sunrise — golden hour starts ${T.best_window.split('–')[0]}`
+  :now>ss?'The sun is down for '+T.date.slice(5)
+  :`☀️ ${Math.round(100*f(now))}% of daylight gone · golden hour (gold arc) starts ${T.best_window.split('–')[0]}`;
+}
 function tick(){
  if(!T)return;
+ drawSunPath();
  const fmt=s=>`${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
  let start=new Date(T.best_start_iso), end=new Date(T.best_end_iso), now=new Date();
  let label='';
