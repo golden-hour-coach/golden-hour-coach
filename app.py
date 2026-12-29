@@ -696,6 +696,18 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="quiz" id="quiz"></div>
 <div class="muted" id="quizfeedback" aria-live="polite"></div></div></div>
 
+<div class="card"><h3>🌅 After sunset — teach the agent</h3>
+<p class="muted">Saw the sky? Rate what you actually got. Ratings stay in your
+browser only; the agent uses them to learn whether its forecast runs
+optimistic or pessimistic for you, and shows a calibrated expectation.</p>
+<p style="margin:10px 0 4px">Forecast for <b id="rateDate"></b>: <b id="rateForecast"></b>/100 ·
+your rating: <b id="rateValue"></b>/100</p>
+<input type="range" id="rateSlider" min="0" max="100" step="1" style="width:100%"
+ aria-label="Rate the sunset you actually saw, 0 to 100"
+ oninput="$('rateValue').textContent=this.value">
+<p><button id="rateBtn" onclick="saveRating()">Save my rating</button></p>
+<div class="muted" id="rateFeedback" aria-live="polite"></div></div>
+
 <div class="card"><h3>📓 Agent journal (Box connector)</h3>
 <p class="muted">The agent runs itself daily at 12:30 and saves the journal to Box —
 the Sprite never holds the Box token.</p>
@@ -771,6 +783,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
+ renderRating();
  $('phrase').textContent=T.phrase.en;
  renderQuiz();
  renderSky();
@@ -969,6 +982,36 @@ function answerQuiz(i,btn){
  score.n++; if(i===T.phrase_quiz.answer)score.c++;
  quizStore('ghc-quiz-score',JSON.stringify(score));
  renderQuiz();
+}
+// Sunset feedback loop: ratings live in this browser only (never sent
+// anywhere); the agent learns its forecast bias from what you actually saw.
+function ratings(){try{return JSON.parse(localStorage.getItem('ghc-ratings')||'{}');}
+ catch(e){return {};}}
+function renderRating(){
+ const future=WEEK.length&&T.date>WEEK[0].date, r=ratings(), mine=r[T.date];
+ $('rateDate').textContent=T.date; $('rateForecast').textContent=T.score;
+ const slider=$('rateSlider'), btn=$('rateBtn');
+ slider.value=mine?mine.actual:T.score; $('rateValue').textContent=slider.value;
+ slider.disabled=btn.disabled=future;
+ btn.textContent=mine?'Update my rating':'Save my rating';
+ const rows=Object.values(r).filter(x=>x&&isFinite(x.actual)&&isFinite(x.forecast));
+ let msg=future?`Come back after sunset on ${T.date.slice(5)} to rate that sky.`
+  :mine?`You rated ${T.date.slice(5)} ${mine.actual}/100 vs forecast ${mine.forecast}/100.`
+  :'No rating yet for this day — slide to what you saw and save it.';
+ if(rows.length){
+  const bias=Math.round(rows.reduce((s,x)=>s+x.actual-x.forecast,0)/rows.length);
+  const adj=Math.max(0,Math.min(100,T.score+bias));
+  msg+=` 🧠 From ${rows.length} rated evening${rows.length===1?'':'s'}, my forecast runs `+
+   (bias===0?'spot-on for you':`${Math.abs(bias)} points ${bias>0?'pessimistic':'optimistic'} for you`)+
+   ` — calibrated expectation for ${T.date.slice(5)}: ${adj}/100 (forecast ${T.score}).`;
+ }
+ $('rateFeedback').textContent=msg;
+}
+function saveRating(){
+ const r=ratings();
+ r[T.date]={forecast:T.score,actual:Number($('rateSlider').value)};
+ try{localStorage.setItem('ghc-ratings',JSON.stringify(r));}catch(e){}
+ renderRating();
 }
 function speak(){const u=new SpeechSynthesisUtterance(T.phrase.en);u.lang='en-GB';speechSynthesis.speak(u)}
 load();
