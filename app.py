@@ -245,6 +245,42 @@ def advice(t):
         out.append(f"Windy ({t['wind_kmh']} km/h) — allow extra time cycling back.")
     return out
 
+def photo_tips(t):
+    """Tonight's shot list, tailored to the forecast — not generic tips."""
+    tips = []
+    if t["score"] >= 60:
+        tips.append(f"Arrive by {t['arrive_by']} and frame a foreground silhouette "
+                    f"(shoreline, reeds, your bike) against the {t['compass_degrees']}° {t['compass']} sky.")
+        tips.append("Tap the brightest part of the sky, lock focus/exposure, then "
+                    "drag exposure down about −0.7 EV so the colours don't blow out.")
+    elif t["score"] >= 40:
+        tips.append("Keep the horizon low in frame — any glow will hug it — and "
+                    "include a dark foreground shape for contrast.")
+    else:
+        tips.append("Flat light tonight: skip the wide sky shot and hunt for "
+                    "reflections, silhouettes and moody close-ups instead.")
+    if t["fire_cloud"] == "high":
+        tips.append(f"Fire-cloud setup: don't leave at sunset ({t['sunset']}) — the "
+                    "best colour often peaks 10–15 minutes after the sun drops. "
+                    "Shoot a panorama or a short timelapse then.")
+    if t["clouds"]["low"] >= 50:
+        tips.append(f"Low cloud ({t['clouds']['low']}%) may hide the disc itself — "
+                    "watch for light leaking under the cloud edge and be ready "
+                    "for a brief, dramatic gap.")
+    if t["rain_probability"] >= 20:
+        tips.append(f"Rain chance {t['rain_probability']}%: wipe the lens often and "
+                    "look for wet-ground reflections of the sky.")
+    if t["wind_kmh"] >= 25:
+        tips.append(f"Wind {t['wind_kmh']} km/h will shake a timelapse — brace the "
+                    "phone on a bag or railing and use burst mode for stills.")
+    if t["us_aqi"] is not None and t["us_aqi"] > 100:
+        tips.append("Hazy air softens distant layers — lean into it with stacked "
+                    "silhouettes rather than zooming into the murk.")
+    if t["score"] >= 60 and t["fire_cloud"] != "high":
+        tips.append("Bracket a few frames as the light changes; the sky can turn "
+                    "in under a minute near sunset.")
+    return tips[:4]
+
 PART_MAX = {"mid_high_cloud": 35, "low_cloud": 25, "clear_west": 20,
             "visibility": 15, "trend": 5}
 PART_WHY = {
@@ -293,6 +329,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     today = days[0]
     for d in days:
         d["advice"] = advice(d)
+        d["photo_tips"] = photo_tips(d)
     best = max(days, key=lambda d: d["score"])
     return {"today": today, "week": days, "agent_call": agent_call(days),
             "best_day": {"date": best["date"], "score": best["score"]},
@@ -513,6 +550,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <div class="horizon"></div><div class="face" id="skyFace"></div></div>
 <div class="muted" id="skyCaption" style="margin-top:10px"></div></div>
 
+<div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
+<ul id="phototips"></ul></div>
+
 <div class="card"><div class="muted">Best window countdown</div>
 <div class="count" id="count">…</div><div class="muted" id="window"></div>
 <svg viewBox="0 0 320 142" style="width:100%;max-width:460px;display:block;margin:8px auto 0" role="img" aria-label="Sun path from sunrise to sunset, golden hour highlighted">
@@ -614,6 +654,7 @@ function render(d){ T=d;
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" onclick="render(WEEK[${i}])">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
+ $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  $('phrase').textContent=T.phrase.en;
  $('phrase2').textContent=`${T.phrase.zh} · ${T.phrase.pronunciation} · ${T.phrase.note} · e.g. “${T.phrase.example}”`;
  renderSky();
