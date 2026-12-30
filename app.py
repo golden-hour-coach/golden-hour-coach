@@ -5566,7 +5566,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
 <button onclick="downloadShare(this)">🎴 Share card (.svg)</button>
 <button id="remindBtn" onclick="scheduleReminder(this)">🔔 Remind me to leave</button>
+<button id="wakeBtn" onclick="toggleWakeLock(this)">🔆 Keep screen awake</button>
 <div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div>
+<div class="muted" id="wakeStatus" aria-live="polite" style="margin-top:8px"></div>
 <div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
 <div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
@@ -6382,6 +6384,49 @@ async function scheduleReminder(btn){
  _remindTimer=setTimeout(()=>fireReminder(verb,snap),at-now);
  renderReminder();
 }
+// Field screen: at the spot the compass and countdown are useless if the
+// phone sleeps every 30 seconds. Wake Lock keeps the screen on while this
+// tab is visible; the browser drops it when the tab hides, so re-acquire
+// on return, and auto-release 15 minutes after the best window ends so
+// it never quietly eats the battery all night. Nothing leaves the device.
+let _wakeLock=null,_wakeWanted=false,_wakeTimer=null,_wakeUntil='';
+function renderWake(msg){
+ const btn=$('wakeBtn'),st=$('wakeStatus'); if(!btn)return;
+ btn.textContent=_wakeWanted?'🌙 Let screen sleep':'🔆 Keep screen awake';
+ if(msg!==undefined)st.textContent=msg;
+}
+async function acquireWake(){
+ try{_wakeLock=await navigator.wakeLock.request('screen');
+  _wakeLock.addEventListener('release',()=>{_wakeLock=null;
+   if(_wakeWanted&&document.visibilityState==='visible')acquireWake();});
+  return true;}catch(e){return false;}
+}
+async function toggleWakeLock(btn){
+ if(_wakeWanted){_wakeWanted=false;
+  if(_wakeTimer){clearTimeout(_wakeTimer);_wakeTimer=null;}
+  if(_wakeLock){try{await _wakeLock.release();}catch(e){} _wakeLock=null;}
+  renderWake('Screen can sleep again.');return;}
+ if(!('wakeLock' in navigator)){
+  renderWake('This browser has no Wake Lock — set your screen timeout longer before you head out.');
+  return;}
+ _wakeWanted=true;
+ if(!await acquireWake()){_wakeWanted=false;
+  renderWake('Wake Lock was refused (low battery or browser policy) — keep tapping the screen, or lengthen its timeout.');
+  return;}
+ let note='🔆 Screen stays awake while this tab is open';
+ if(T&&T.best_end_iso){
+  const off=new Date(new Date(T.best_end_iso).getTime()+15*60000),now=new Date();
+  if(off>now&&off-now<12*3600000){
+   _wakeUntil=off.toTimeString().slice(0,5);
+   _wakeTimer=setTimeout(()=>{if(_wakeWanted)toggleWakeLock($('wakeBtn'));
+    renderWake('🌙 Best window is over — screen released to save battery.');},off-now);
+   note+='; I’ll release it at '+_wakeUntil+', 15 min after the best window ('+T.best_window+') ends';
+  }else note+=' until you tap again — no auto-release set for this day';
+ }
+ renderWake(note+'.');
+}
+document.addEventListener('visibilitychange',()=>{
+ if(_wakeWanted&&!_wakeLock&&document.visibilityState==='visible')acquireWake();});
 function downloadShare(btn){
  const a=document.createElement('a');
  a.href='/share.svg'+LOC+(LOC?'&':'?')+'day='+SEL;
