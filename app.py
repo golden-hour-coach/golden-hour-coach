@@ -322,6 +322,81 @@ def choose_spot(score, wind, rain, aqi_value, visibility_km):
         return lakeside, "open horizon and water reflections for a strong sky"
     return wetland, "boardwalk foreground for a middling sky, without the longest ride"
 
+# view quality, wind exposure (0 sheltered – 1 fully exposed), trade-off,
+# and the evening that would make this spot the winner instead
+_SPOT_TRAITS = [
+    (88, 0.7, "open horizon + water reflections; exposed shore",
+     "a strong 70+ sky with no pull-back weather"),
+    (62, 0.25, "sheltered, shortest ride; plainer horizon",
+     "wind, rain, poor air, or a sky not worth a long ride"),
+    (78, 0.45, "boardwalk foreground; narrower sky than the lake",
+     "a middling sky that does not earn the longest ride"),
+    (100, 1.0, "full panorama; longest ride, a climb, most exposed",
+     "an exceptional 85+ evening, calm and clear"),
+]
+
+def spot_options(score, wind, rain, aqi_value, visibility_km, chosen):
+    """Rank every spot for tonight, not just the winner.
+
+    Each spot is scored on view quality (worth more when the sky itself
+    is good) minus ride cost, wind exposure, rain-retreat distance, poor
+    -air riding and wasted panorama in low visibility — the same forces
+    choose_spot reasons with, made visible. The page shows the ranking
+    with each spot's trade-off, how close the runner-up came, and what
+    kind of evening would put the runner-up on top instead."""
+    pullback = (score < 40 or wind >= 25 or rain >= 20
+                or (aqi_value is not None and aqi_value > 100))
+    ranked = []
+    for (name, name_zh, ride), (view, exposure, tradeoff, wins_when) \
+            in zip(SPOTS, _SPOT_TRAITS):
+        fit = view * (0.35 + 0.65 * score / 100)
+        fit -= (ride - 20) * (1.2 if score < 40 else 0.55)
+        if name == "Hilltop viewing deck" and score < 85:
+            fit -= 6  # the climb only pays on an exceptional evening
+        if wind > 12:
+            fit -= (wind - 12) * exposure * 0.9
+        if wind >= 25:
+            fit -= exposure * 10
+        if rain >= 20:
+            fit -= (ride - 15) * 0.7 + exposure * 5
+        if aqi_value is not None and aqi_value > 100:
+            fit -= (ride - 15) * 0.6
+        if name == "Hilltop viewing deck" and visibility_km < 20:
+            fit -= (20 - visibility_km) * 1.2
+        if name == "Lakeside east shore" and visibility_km < 10:
+            fit -= (10 - visibility_km) * 0.8
+        if pullback and name == "Riverside park lawn":
+            fit += 18
+        if not pullback:
+            if score >= 85 and wind < 15 and visibility_km >= 20 \
+                    and name == "Hilltop viewing deck":
+                fit += 12
+            elif score >= 70 and name == "Lakeside east shore":
+                fit += 8
+            elif score < 70 and name == "Wetland boardwalk":
+                fit += 10
+        ranked.append({"name": name, "name_zh": name_zh,
+                       "ride_minutes": ride, "fit": round(fit),
+                       "tradeoff": tradeoff, "wins_when": wins_when,
+                       "chosen": name == chosen[0]})
+    ranked.sort(key=lambda x: -x["fit"])
+    top, runner = ranked[0], ranked[1]
+    margin = top["fit"] - runner["fit"]
+    for i, o in enumerate(ranked):
+        o["rank"] = i + 1
+        o["gap_to_top"] = top["fit"] - o["fit"]
+    if margin <= 5:
+        headline = (f"Close call: {top['name']} edges {runner['name']} "
+                    f"by {margin} — either works tonight.")
+    else:
+        headline = (f"{top['name']} wins by {margin} over "
+                    f"{runner['name']} tonight.")
+    return {"headline": headline, "margin": margin,
+            "runner_up": runner["name"],
+            "switch_if": (f"{runner['name']} takes over on "
+                          f"{runner['wins_when']}."),
+            "options": ranked}
+
 COMPASS8 = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 COMPASS8_ZH = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
 
@@ -547,6 +622,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
+        "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
@@ -1404,6 +1480,13 @@ text-shadow:0 1px 5px rgba(0,0,0,.75)}
 .budgetbtns button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.5);font-size:14px;padding:8px 16px}
 .budgetbtns button.on{background:#ffd166;color:#5b2140;border-color:#ffd166}
 .budgetdetail{background:rgba(0,0,0,.18);border-radius:14px;padding:12px 14px;line-height:1.55}
+.spotrank{margin:10px 0 4px;font-size:13px;line-height:1.5}
+.spotrow{display:flex;align-items:center;gap:8px;margin:5px 0}
+.spotrow .nm{flex:0 0 38%}
+.spotrow .bar{flex:1;height:8px;border-radius:99px;background:rgba(255,255,255,.18);overflow:hidden}
+.spotrow .bar i{display:block;height:100%;border-radius:99px;background:rgba(255,255,255,.45)}
+.spotrow.top .bar i{background:#ffd166}
+.spotrow.top .nm{font-weight:700}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -1437,6 +1520,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
   <div class="num"><span id="score">…</span></div></div>
  <div><div class="verdict" id="verdict"></div><p class="muted" id="meta"></p>
   <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p>
+  <div class="spotrank" id="spotrank"></div>
   <p class="muted" id="ridewind" style="margin-top:-4px"></p>
   <p class="muted" id="confidence"></p><ul id="advice"></ul></div>
  <div style="text-align:center">
@@ -1647,6 +1731,10 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('meta').textContent=`Sunset ${T.sunset} · sunrise ${T.sunrise} · fire-cloud chance ${T.fire_cloud} · leave by ${T.leave_by}`;
  $('spot').textContent=`📍 ${T.spot.name} ${T.spot.name_zh} · ${T.spot.ride_minutes} min ride`;
  $('spotwhy').textContent=T.spot.reason?'🤖 Why this spot: '+T.spot.reason:'';
+ const so=T.spot_options;
+ $('spotrank').innerHTML=so?`<div class="muted">🏁 Spot ranking — ${so.headline}</div>`+
+  so.options.map(o=>`<div class="spotrow${o.chosen?' top':''}" title="${o.tradeoff}"><span class="nm">${o.chosen?'⭐':'·'} ${o.name} <span class="muted">${o.ride_minutes} min</span></span><span class="bar"><i style="width:${Math.max(4,Math.min(100,o.fit))}%"></i></span><span>${o.fit}</span></div>`).join('')+
+  `<div class="muted">${so.options[1].name}: ${so.options[1].tradeoff}. ${so.switch_if}</div>`:'';
  const rw=T.ride_wind;
  $('ridewind').textContent=rw?`🚲 Ride wind: from ${rw.wind_from} ${rw.wind_from_degrees}° · out ${rw.outbound.kind} ${Math.abs(rw.outbound.along_kmh)} km/h · home ${rw.home.kind} ${Math.abs(rw.home.along_kmh)} km/h${rw.gusts_kmh!=null?' · gusts '+rw.gusts_kmh+' km/h':''}. ${rw.summary}`:'';
  $('confidence').textContent=T.confidence?
@@ -1951,6 +2039,7 @@ async function copyPlan(btn){
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
+  ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
