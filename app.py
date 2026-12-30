@@ -6166,19 +6166,41 @@ class H(BaseHTTPRequestHandler):
         elif isinstance(body, str):
             body = body.encode()
         headers = dict(headers or {})
+        # Privacy/safety on every response: no-referrer keeps a visitor's
+        # ?lat=&lon= URL out of any Referer header; nosniff stops a
+        # browser second-guessing our content types.
+        headers.setdefault("X-Content-Type-Options", "nosniff")
+        headers.setdefault("Referrer-Policy", "no-referrer")
         if (status == 200 and len(body) > 1024
                 and "gzip" in (self.headers.get("Accept-Encoding")
                                or "")):
-            body = gzip.compress(body, compresslevel=6)
+            # mtime=0: identical payloads compress to identical bytes,
+            # so the ETag below is stable across requests.
+            body = gzip.compress(body, compresslevel=6, mtime=0)
             headers["Content-Encoding"] = "gzip"
             headers["Vary"] = "Accept-Encoding"
+        if status == 200 and self.command in ("GET", "HEAD"):
+            etag = '"%s"' % hashlib.sha256(body).hexdigest()[:32]
+            headers["ETag"] = etag
+            inm = self.headers.get("If-None-Match") or ""
+            tags = [t.strip().removeprefix("W/") for t in inm.split(",")]
+            if etag in tags or "*" in tags:
+                self.send_response(304)
+                for k, v in headers.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                return
         self.send_response(status)
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(len(body)))
         for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -6196,7 +6218,10 @@ class H(BaseHTTPRequestHandler):
                            headers={"Cache-Control": "no-cache",
                                     "Service-Worker-Allowed": "/"})
             elif parsed.path == "/api/today":
-                self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)))
+                # Live forecast (and possibly a visitor's coordinates in
+                # the URL): never let a shared cache keep it.
+                self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)),
+                           headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/feed.ics":
                 self._send(calendar_feed(
                     assess_from_query(urllib.parse.parse_qs(parsed.query))),
@@ -6224,13 +6249,20 @@ class H(BaseHTTPRequestHandler):
                 self._send({"history": hist, "box_files": box_files(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
                                       "last_saved_by": hist[0].get("saved_by") if hist else None,
-                                      "entries": len(hist)}})
+                                      "entries": len(hist)}},
+                           headers={"Cache-Control": "private, no-store"})
+            elif parsed.path == "/":
+                # no-cache + ETag: repeat visits revalidate cheaply
+                # (304) instead of re-downloading the whole page, yet
+                # always see the newest deploy.
+                self._send(PAGE, "text/html; charset=utf-8",
+                           headers={"Cache-Control": "no-cache"})
             else:
-                self._send(PAGE, "text/html; charset=utf-8")
+                self._send({"error": "not found"}, status=404)
         except ValueError as e:
             self._send({"error": str(e)}, status=400)
         except Exception as e:
-            self._send({"error": str(e)})
+            self._send({"error": str(e)}, status=500)
 
     def do_POST(self):
         # Journal always records the agent's home location, never a visitor's.
@@ -6239,7 +6271,7 @@ class H(BaseHTTPRequestHandler):
             result["journal"] = save_journal(result["today"])
             self._send(result)
         except Exception as e:
-            self._send({"error": str(e)})
+            self._send({"error": str(e)}, status=500)
 
     def log_message(self, *a):
         pass
