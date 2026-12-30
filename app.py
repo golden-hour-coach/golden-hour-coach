@@ -107,7 +107,8 @@ def _fetch_once(lat, lon, tz_name):
     q = urllib.parse.urlencode({
         "latitude": lat, "longitude": lon, "timezone": tz_name,
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
-                  "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m",
+                  "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m,"
+                  "wind_direction_10m,wind_gusts_10m",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -262,6 +263,44 @@ def palette(score, low, mid, high, aqi_value, visibility_km):
                      "visibility — tap a swatch to copy its hex for a photo "
                      "edit or a design palette.")}
 
+
+def ride_wind(wind, direction, gusts, az, ride_minutes):
+    """Headwind or tailwind on each leg of the ride, from wind direction.
+
+    The outbound heading is the sunset compass direction and the ride
+    home is its opposite, so the same wind that fights you out usually
+    pushes you home (or vice versa). The along-track component is
+    wind * cos(wind-from minus heading): positive fights you, negative
+    helps. A strong outbound headwind earns an honest leave-earlier
+    buffer; hard gusts earn a handling warning for the dark ride home."""
+    if direction is None:
+        return None
+    def leg(heading):
+        along = wind * math.cos(math.radians(direction - heading))
+        kind = ("headwind" if along >= 8 else
+                "tailwind" if along <= -8 else "crosswind")
+        return {"heading_degrees": round(heading) % 360,
+                "along_kmh": round(along), "kind": kind}
+    out, home = leg(az), leg(az + 180)
+    buffer = 10 if out["along_kmh"] >= 20 else 5 if out["along_kmh"] >= 10 else 0
+    gust = round(gusts) if gusts is not None else None
+    if buffer:
+        summary = (f"Outbound {out['kind']} {out['along_kmh']} km/h — leave "
+                   f"{buffer} min earlier than the plan to keep the best window.")
+    elif out["kind"] == "tailwind":
+        summary = (f"Tailwind out ({abs(out['along_kmh'])} km/h push) — but "
+                   f"the ride home faces it, so save some legs.")
+    elif home["kind"] == "tailwind":
+        summary = "Crosswind out, tailwind home — the dark leg gets the push."
+    else:
+        summary = "Mostly crosswind both ways — no big help or hindrance."
+    if gust is not None and gust >= 40:
+        summary += f" Gusts to {gust} km/h: grip the bars, watch side streets."
+    return {"wind_from_degrees": round(direction) % 360,
+            "wind_from": COMPASS8[round(direction / 45) % 8],
+            "gusts_kmh": gust, "outbound": out, "home": home,
+            "leave_buffer_minutes": buffer, "summary": summary}
+
 def choose_spot(score, wind, rain, aqi_value, visibility_km):
     """The agent picks tonight's spot from the conditions, not the calendar:
     an exceptional, calm, clear evening earns the hilltop; a strong score
@@ -388,6 +427,10 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     rain = h["precipitation_probability"][i] or 0
     temp = h["apparent_temperature"][i]
     wind = h["wind_speed_10m"][i] or 0
+    _dirs = h.get("wind_direction_10m") or []
+    _gusts = h.get("wind_gusts_10m") or []
+    wind_dir = _dirs[i] if i < len(_dirs) else None
+    wind_gust = _gusts[i] if i < len(_gusts) else None
     mh = max(mid, high)
     parts = _score_parts(mh, low, rain, vis, low_before)
     score = _score_total(parts, low, rain)
@@ -504,6 +547,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
+        "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
 
@@ -524,7 +568,10 @@ def advice(t):
         out.append("Dress warm, feels like %d°C." % t["feels_like_c"] if t["feels_like_c"] < 8
                    else "Feels like %d°C — a light layer is enough." % t["feels_like_c"]
                    if t["feels_like_c"] < 20 else "Feels like %d°C — bring water." % t["feels_like_c"])
-    if t["wind_kmh"] >= 25:
+    rw = t.get("ride_wind")
+    if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
+        out.append("🚲 " + rw["summary"])
+    elif t["wind_kmh"] >= 25:
         out.append(f"Windy ({t['wind_kmh']} km/h) — allow extra time cycling back.")
     return out
 
@@ -1297,6 +1344,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
   <div class="num"><span id="score">…</span></div></div>
  <div><div class="verdict" id="verdict"></div><p class="muted" id="meta"></p>
   <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p>
+  <p class="muted" id="ridewind" style="margin-top:-4px"></p>
   <p class="muted" id="confidence"></p><ul id="advice"></ul></div>
  <div style="text-align:center">
   <svg width="140" height="140" viewBox="0 0 140 140">
@@ -1487,6 +1535,8 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('meta').textContent=`Sunset ${T.sunset} · sunrise ${T.sunrise} · fire-cloud chance ${T.fire_cloud} · leave by ${T.leave_by}`;
  $('spot').textContent=`📍 ${T.spot.name} ${T.spot.name_zh} · ${T.spot.ride_minutes} min ride`;
  $('spotwhy').textContent=T.spot.reason?'🤖 Why this spot: '+T.spot.reason:'';
+ const rw=T.ride_wind;
+ $('ridewind').textContent=rw?`🚲 Ride wind: from ${rw.wind_from} ${rw.wind_from_degrees}° · out ${rw.outbound.kind} ${Math.abs(rw.outbound.along_kmh)} km/h · home ${rw.home.kind} ${Math.abs(rw.home.along_kmh)} km/h${rw.gusts_kmh!=null?' · gusts '+rw.gusts_kmh+' km/h':''}. ${rw.summary}`:'';
  $('confidence').textContent=T.confidence?
   `🎯 Confidence ${T.confidence.level} (±${T.confidence.plus_minus}) — ${T.confidence.reason}.`+
   (!VISITOR&&T.date===(WEEK[0]||{}).date?
@@ -1506,7 +1556,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   stat('🌧️ Rain chance',T.rain_probability+'%')+
   stat('🍃 US AQI',T.us_aqi==null?'—':T.us_aqi+' · '+T.aqi_label)+
   stat('🌡️ Feels like',(T.feels_like_c??'—')+'°C')+
-  stat('💨 Wind',T.wind_kmh+' km/h');
+  stat('💨 Wind',T.wind_kmh+' km/h'+(T.ride_wind?' from '+T.ride_wind.wind_from:''));
  const labels={mid_high_cloud:'Mid/high cloud canvas (35)',low_cloud:'Low cloud clear (25)',
   clear_west:'Clear west (20)',visibility:'Visibility (15)',trend:'Trend (5)'};
  const max={mid_high_cloud:35,low_cloud:25,clear_west:20,visibility:15,trend:5};
@@ -1720,6 +1770,7 @@ async function copyPlan(btn){
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
+  ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
   ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
