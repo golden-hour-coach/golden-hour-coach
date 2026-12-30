@@ -8,7 +8,7 @@ journal to Box through a Sprites connector — so the Sprite never holds the
 Box token. Configure your own coordinates via HOME_LAT / HOME_LON /
 HOME_TZ / HOME_TZ_OFFSET environment variables. Stdlib only.
 """
-import json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
+import hashlib, json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
 from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone, timedelta, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -688,11 +688,104 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
+            "calendar_feed": {
+                "path": "/feed.ics", "threshold": 60,
+                "go_sunsets": sum(1 for d in days if d["score"] >= 60),
+                "go_sunrises": sum(1 for d in days
+                                   if (d.get("dawn") or {}).get("score", 0) >= 60),
+                "note": ("Subscribe once and only GO golden hours (score 60+) "
+                         "appear in your calendar; the feed refreshes itself "
+                         "as forecasts change.")},
             "location": {"label": label, "timezone": tz_name,
                          "mode": "home" if (lat, lon, tz_name) == (LAT, LON, TZ_NAME) else "visitor"},
             "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
             "data_age_minutes": round((time.time() - cached_at) / 60) if cached_at else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
+
+def _ics_escape(s):
+    return (str(s).replace("\\", "\\\\").replace(";", "\\;")
+            .replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n"))
+
+def _ics_fold(line):
+    """RFC 5545 folding: no physical line longer than 75 octets."""
+    out, cur = [], ""
+    for ch in line:
+        if len((cur + ch).encode()) > 72:
+            out.append(cur)
+            cur = " " + ch
+        else:
+            cur += ch
+    out.append(cur)
+    return out
+
+def calendar_feed(result):
+    """A subscribable calendar of only the GO golden hours (score 60+).
+
+    The one-tap .ics is a snapshot; this feed is the agent on retainer:
+    subscribe once and sunsets — plus dawn-patrol sunrises — worth the
+    trip appear in your calendar by themselves, refresh as forecasts
+    change, and quietly vanish if a sky falls apart. MAYBE/SKIP days
+    never clutter the calendar. Event UIDs are stable per date so a
+    refreshed forecast updates the event instead of duplicating it.
+    No coordinates appear in the feed, only the place label."""
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    tag = hashlib.sha256(
+        f"{result['location']['label']}|{result['location']['timezone']}"
+        .encode()).hexdigest()[:8]
+    events = []
+    def add(uid, start, end, summary, where, desc):
+        if end <= now:  # a feed is for what's ahead, not a diary
+            return
+        events.append((start, [
+            "BEGIN:VEVENT", f"UID:{uid}-{tag}@golden-hour-coach",
+            f"DTSTAMP:{stamp}",
+            f"DTSTART:{start.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
+            f"DTEND:{end.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}",
+            f"SUMMARY:{_ics_escape(summary)}",
+            f"LOCATION:{_ics_escape(where)}",
+            f"DESCRIPTION:{_ics_escape(desc)}",
+            "BEGIN:VALARM", "TRIGGER:-PT10M", "ACTION:DISPLAY",
+            f"DESCRIPTION:{_ics_escape('Leave for golden hour')}",
+            "END:VALARM", "END:VEVENT"]))
+    for d in result["week"]:
+        if d["score"] >= 60:
+            desc = "\n".join(
+                [f"Sunset score {d['score']}/100 — {d['verdict']}. "
+                 f"Face {d['compass_degrees']}° {d['compass']}. "
+                 f"Fire-cloud chance {d['fire_cloud']}."]
+                + [f"{s['time']} {s['icon']} {s['text']}" for s in d["plan"]]
+                + ([f"Pack: {', '.join(k['item'] for k in d['kit'])}"]
+                   if d.get("kit") else [])
+                + [f"F1 phrase: “{d['phrase']['en']}”"])
+            add(f"ghc-sunset-{d['date']}",
+                datetime.fromisoformat(d["leave_iso"]),
+                datetime.fromisoformat(d["best_end_iso"]),
+                f"🌇 Golden hour {d['score']}/100 — {d['spot']['name']}",
+                d["spot"]["name"], desc)
+        dawn = d.get("dawn") or {}
+        if dawn.get("score", 0) >= 60:
+            sunrise = datetime.fromisoformat(d["sunrise_iso"])
+            start = sunrise - timedelta(minutes=18 + d["spot"]["ride_minutes"] + 10)
+            desc = (f"Sunrise score {dawn['score']}/100 (dawn patrol, same "
+                    f"formula as sunset). Alarm {dawn['alarm']}, leave by "
+                    f"{dawn['leave_by']}, face {dawn['compass_degrees']}° "
+                    f"{dawn['compass']}. Best window {dawn['best_window']}.")
+            add(f"ghc-sunrise-{d['date']}", start,
+                sunrise + timedelta(minutes=17),
+                f"🌅 Sunrise {dawn['score']}/100 — {d['spot']['name']}",
+                d["spot"]["name"], desc)
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0",
+             "PRODID:-//Golden Hour Coach//GO feed//EN",
+             "X-WR-CALNAME:Golden Hour Coach (GO only)",
+             "X-WR-CALDESC:Only golden hours scoring 60+ — sunsets and "
+             "dawn-patrol sunrises worth the trip. Refreshes itself.",
+             "REFRESH-INTERVAL;VALUE=DURATION:PT6H",
+             "X-PUBLISHED-TTL:PT6H"]
+    for _, ev in sorted(events, key=lambda e: e[0]):
+        lines.extend(ev)
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(l for line in lines for l in _ics_fold(line)) + "\r\n"
 
 def share_svg(result, day_index=0):
     """A 1200x630 share card for one day, drawn from the same forecast:
@@ -1029,9 +1122,11 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="kit" id="kit"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
+<button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
 <button onclick="downloadShare(this)">🎴 Share card (.svg)</button>
 <button id="remindBtn" onclick="scheduleReminder(this)">🔔 Remind me to leave</button>
-<div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div></div>
+<div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div>
+<div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
 <div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
 <div class="cityrow"><span class="cityname">🌇 Tonight</span>
@@ -1222,6 +1317,8 @@ async function load(){
   $('locstatus').textContent='Showing '+(j.location?j.location.label:'demo location')+
    (j.location?' ('+j.location.timezone+')':'')+' · data '+j.data_age_minutes+' min old'+
    (VISITOR?' · not stored':'');
+  if(j.calendar_feed){const f=j.calendar_feed;
+   $('feedStatus').textContent=`📆 Calendar feed: ${f.go_sunsets} GO sunset${f.go_sunsets===1?'':'s'} + ${f.go_sunrises} GO sunrise${f.go_sunrises===1?'':'s'} in the next 7 days — subscribe once and only those (60+) ever reach your calendar.`;}
   $('savebtn').disabled=VISITOR;
   $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
   render(j.today,0); renderReview(j.phrase_review); hist();
@@ -1374,6 +1471,20 @@ function downloadIcs(btn){
  a.download='golden-hour-'+T.date+'.ics'; a.click(); URL.revokeObjectURL(a.href);
  btn.textContent='✅ Calendar file saved';
  setTimeout(()=>btn.textContent='🗓️ Add to calendar (.ics)',2000);
+}
+// Subscribe feed: the one-tap .ics is a snapshot, /feed.ics is the agent
+// on retainer — only GO sunsets and dawn-patrol sunrises (60+) ever land
+// in your calendar, and they update or vanish as forecasts change.
+async function subscribeFeed(btn){
+ const https=location.origin+'/feed.ics'+LOC;
+ const webcal=https.replace(/^https?:/,'webcal:');
+ const note=VISITOR?' Heads-up: this subscription URL carries your rounded (~1 km) coordinates so the feed knows your sky — share it like a location, or subscribe to the demo location instead.':'';
+ try{await navigator.clipboard.writeText(webcal);
+  btn.textContent='✅ Subscription link copied';
+  $('feedStatus').textContent='📆 Paste it into your calendar app’s “subscribe by URL” (Apple/Outlook take the webcal link as-is; Google Calendar wants the https form: '+https+'). Only 60+ golden hours appear, and the feed refreshes itself.'+note;
+ }catch(e){
+  $('feedStatus').textContent='📆 Subscribe by URL in your calendar app: '+https+note;}
+ setTimeout(()=>btn.textContent='📆 Subscribe — GO evenings only',2500);
 }
 // Leave-by nudge: an opt-in browser notification at the agent's leave-by
 // time (or best-window start on a stay-home day). No account, no push
@@ -1613,7 +1724,7 @@ self.addEventListener('activate',e=>{e.waitUntil(
 self.addEventListener('fetch',e=>{
   const url=new URL(e.request.url);
   if(e.request.method!=='GET'||url.origin!==location.origin)return;
-  if(url.pathname.startsWith('/api/')||url.pathname==='/share.svg')return; // always live
+  if(url.pathname.startsWith('/api/')||url.pathname==='/share.svg'||url.pathname==='/feed.ics')return; // always live
   if(e.request.mode==='navigate'){ // network first, cached shell when offline
     e.respondWith(fetch(e.request).then(r=>{
       const copy=r.clone();caches.open(CACHE).then(c=>c.put('/',copy));return r;
@@ -1671,6 +1782,13 @@ class H(BaseHTTPRequestHandler):
                                     "Service-Worker-Allowed": "/"})
             elif parsed.path == "/api/today":
                 self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)))
+            elif parsed.path == "/feed.ics":
+                self._send(calendar_feed(
+                    assess_from_query(urllib.parse.parse_qs(parsed.query))),
+                    "text/calendar; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=1800",
+                             "Content-Disposition":
+                                 'inline; filename="golden-hour-coach.ics"'})
             elif parsed.path == "/share.svg":
                 query = urllib.parse.parse_qs(parsed.query)
                 try:

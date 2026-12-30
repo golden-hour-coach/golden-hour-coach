@@ -22,7 +22,7 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health`
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health`
 
 ## Box connector
 
@@ -30,6 +30,7 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 
 ## Recent improvements
 
+- Subscribe feed: `/feed.ics` is a subscribable calendar (webcal/https, refresh hint 6 h) containing **only** GO golden hours — sunsets scoring 60+ plus dawn-patrol sunrises scoring 60+, each with leave-by start, spot, compass direction, kit, phrase and a 10-minute alarm. MAYBE/SKIP days never clutter your calendar, stable per-date UIDs mean a refreshed forecast updates the event instead of duplicating it, past events drop out, lines are RFC 5545-folded, and no coordinates appear in the feed (the page warns that a visitor subscription URL itself carries their rounded coordinates). `/api/today` reports the week's GO counts as `calendar_feed`
 - Dawn patrol: tonight's sunset vs tomorrow's sunrise, scored with the exact same formula from the same 7-day forecast (no extra API call) — the agent weighs both golden hours and calls it: chase tonight, set an alarm for dawn (alarm/leave-by/compass direction included), do both, or sleep through both (`dawn_patrol` + per-day `dawn` in `/api/today`, included in the copied plan)
 - Tonight's moon: phase, illumination and days to full/new computed from the 29.53-day lunar cycle (no extra API call), shown under the twilight timeline with a plain verdict for after the afterglow — bright moonlight for the ride home, dark skies for stars, or cloud hiding both — combining illumination with forecast cloud, visibility and whether true night arrives; phase emoji mirror for the southern hemisphere (`moon` in `/api/today`, included in the copied plan)
 - Twilight timeline: golden-hour start, sunset, blue-hour end (civil dusk), nautical and astronomical dusk computed from solar geometry for the place's latitude and date — anchored on the forecast sunset, no extra API call, shown as a colour strip under the sun-path arc with the blue-hour length called out (`twilight` in `/api/today`). A phase the sun never reaches (high-latitude summer) is reported as such, never invented
