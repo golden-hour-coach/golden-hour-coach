@@ -681,6 +681,87 @@ def agent_memory(today):
             "best": {"date": best["date"], "score": round(best["score"])},
             "go_evenings": go, "summary": summary}
 
+def forecast_evolution(today, now=None):
+    """How today's forecast has moved since the agent first logged it.
+
+    A single score hides whether the sky is improving or falling apart.
+    This reads every journal checkpoint for today (the 12:30 self-run,
+    the pre-sunset re-check, any manual save), adds the current score,
+    and says plainly whether the trend is improving, fading, steady or
+    volatile — including whether the GO/MAYBE/SKIP call has flipped.
+    Home location only: a visitor's sky has no journal to compare with."""
+    now = now or datetime.now(TZ)
+    labels = {"daily-agent": "12:30 journal",
+              "pre-sunset-recheck": "pre-sunset re-check",
+              "manual": "manual check"}
+    rows = []
+    for r in _journal_rows():
+        if r.get("date") != today["date"] or not isinstance(
+                r.get("score"), (int, float)):
+            continue
+        saved_at = r.get("saved_at") if isinstance(r.get("saved_at"), str) else ""
+        try:
+            when = datetime.fromisoformat(saved_at)
+            clock = f"{when:%H:%M}"
+        except ValueError:
+            when, clock = None, "earlier"
+        rows.append({"time": clock, "score": round(r["score"]),
+                     "decision": _decision(round(r["score"])),
+                     "source": labels.get(r.get("saved_by"), "journal"),
+                     "_when": when})
+    rows.sort(key=lambda r: (r["_when"] is None, r["_when"] or now))
+    # Collapse consecutive repeats of the same score: the story is the
+    # movement, not how often someone pressed save.
+    points = []
+    for r in rows:
+        if points and points[-1]["score"] == r["score"]:
+            continue
+        points.append({k: r[k] for k in ("time", "score", "decision", "source")})
+    current = {"time": "now", "score": today["score"],
+               "decision": _decision(today["score"]), "source": "current forecast"}
+    last_when = rows[-1]["_when"] if rows else None
+    just_saved = (last_when is not None and rows[-1]["score"] == today["score"]
+                  and abs((now - last_when).total_seconds()) < 120)
+    if not just_saved:
+        points.append(current)
+    first, latest = points[0], points[-1]
+    delta = latest["score"] - first["score"]
+    spread = max(p["score"] for p in points) - min(p["score"] for p in points)
+    flips = sum(1 for a, b in zip(points, points[1:])
+                if a["decision"] != b["decision"])
+    if not rows:
+        trend = "first look"
+        summary = (f"First look at today's sky: {today['score']}/100 "
+                   f"({current['decision']}). I'll track how this moves "
+                   "against my 12:30 journal and pre-sunset re-check.")
+    else:
+        if spread >= 15 and abs(delta) < 5:
+            trend = "volatile"
+            lead = "Volatile forecast"
+        elif delta >= 5:
+            trend = "improving"
+            lead = "Forecast is improving"
+        elif delta <= -5:
+            trend = "fading"
+            lead = "Forecast is fading"
+        else:
+            trend = "steady"
+            lead = "Holding steady"
+        path = " → ".join(str(p["score"]) for p in points)
+        summary = (f"{lead}: {path}/100 from {first['time']} to now "
+                   f"({delta:+d}).")
+        if first["decision"] != latest["decision"]:
+            summary += (f" My call flipped {first['decision']} → "
+                        f"{latest['decision']}.")
+        elif flips:
+            summary += (f" The call wobbled but is back to "
+                        f"{latest['decision']}.")
+        else:
+            summary += f" Call remains {latest['decision']}."
+    return {"entries": len(rows), "checkpoints": points, "trend": trend,
+            "delta": delta, "spread": spread, "decision_flips": flips,
+            "summary": summary}
+
 def dawn_patrol(days):
     """Tonight vs tomorrow morning, one agent decision: chase the sunset,
     set an alarm for sunrise, do both, or sleep through both. Tomorrow's
@@ -735,6 +816,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "dawn_patrol": dawn_patrol(days),
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
+            "forecast_evolution": forecast_evolution(today) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
             "calendar_feed": {
                 "path": "/feed.ics", "threshold": 60,
@@ -923,17 +1005,24 @@ def save_journal(entry, source="manual"):
         return {"saved_via": "box-connector", "status": status, "file": name}
     return {"saved_via": "local"}
 
-def history(limit=14):
+def _journal_rows():
+    """Every journal row in file order, malformed lines skipped."""
     rows = []
     try:
         with open(JOURNAL, encoding="utf-8") as f:
             for line in f:
                 try:
-                    rows.append(json.loads(line))
+                    row = json.loads(line)
                 except Exception:
-                    pass
+                    continue
+                if isinstance(row, dict):
+                    rows.append(row)
     except FileNotFoundError:
         pass
+    return rows
+
+def history(limit=14):
+    rows = _journal_rows()
     seen = {}
     for r in rows:  # last entry per date wins; skip malformed rows
         if isinstance(r.get("date"), str):
@@ -1076,6 +1165,11 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 .pill.maybe{background:rgba(255,255,255,.85)}
 .pill.skip{background:rgba(0,0,0,.4);color:#fff}
 .call .head{font-size:19px;font-weight:700}
+.evolution{margin-top:12px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
+.evo-track{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:8px}
+.evo-point{background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.28);
+border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-nums}
+.evo-point b{color:#ffd166}.evo-arrow{opacity:.75}
 @media(max-width:640px){.call{flex-direction:column;text-align:center}}
 .sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
 border:1px solid rgba(255,255,255,.35)}
@@ -1119,9 +1213,10 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card call" id="callcard" style="display:none">
  <div class="pill" id="decision"></div>
- <div><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
+ <div style="flex:1;min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
  <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
- <div class="muted" id="memory" style="margin-top:6px"></div></div>
+ <div class="muted" id="memory" style="margin-top:6px"></div>
+ <div class="evolution" id="evolution" style="display:none"></div></div>
 </div>
 
 <div class="card hero">
@@ -1248,7 +1343,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -1364,6 +1459,18 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  renderSky();
  tick();
 }
+function renderEvolution(evo){
+ const box=$('evolution');
+ if(!evo||!evo.checkpoints||!evo.checkpoints.length){box.style.display='none';box.innerHTML='';return;}
+ box.style.display='';
+ const points=evo.checkpoints.map((p,i)=>
+  (i?'<span class="evo-arrow">→</span>':'')+
+  `<span class="evo-point" title="${p.source}">${p.time} · <b>${p.score}/100</b> · ${p.decision}</span>`
+ ).join('');
+ box.innerHTML='<b>📈 Forecast evolution</b> <span class="muted">— how today’s sky has moved since I first logged it</span>'+
+  `<div class="evo-track">${points}</div><div class="muted" style="margin-top:7px"></div>`;
+ box.lastElementChild.textContent=evo.summary;
+}
 async function load(){
  $('locstatus').textContent='Loading…';
  try{
@@ -1377,6 +1484,7 @@ async function load(){
    $('callhead').textContent=c.headline;
    $('calldetail').textContent=c.detail;}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
+  EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
   DAWN=j.dawn_patrol||null;
   if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;
    $('dawncard').style.display='block';
@@ -1518,6 +1626,7 @@ async function save(){
 async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
+  ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
