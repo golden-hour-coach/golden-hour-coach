@@ -107,7 +107,7 @@ def _fetch_once(lat, lon, tz_name):
     q = urllib.parse.urlencode({
         "latitude": lat, "longitude": lon, "timezone": tz_name,
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
-                  "precipitation_probability,temperature_2m,apparent_temperature,wind_speed_10m,"
+                  "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,wind_speed_10m,"
                   "wind_direction_10m,wind_gusts_10m",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
@@ -246,6 +246,75 @@ def _mix_rgb(a, b, t):
 
 def _hex(rgb):
     return "#%02x%02x%02x" % rgb
+
+def rainbow_watch(h, i, sunset_dt, az, low, visibility_km):
+    """The turn-around check: a rainbow needs rain opposite a low sun.
+
+    Everyone stares west at golden hour; the agent also watches the
+    antisolar point (sunset azimuth + 180°) in case showers are sitting
+    in the east while the sun drops in the west. Chance is a transparent
+    heuristic, never a promise: rain likelihood around sunset (peak
+    probability and forecast liquid rain/showers in mm) × whether low
+    cloud lets the sun through × visibility, capped at 85% because
+    shower placement is exactly what forecasts get wrong."""
+    def series(name):
+        vals = h.get(name) or []
+        return [vals[j] if j < len(vals) and vals[j] is not None else 0
+                for j in range(max(0, i - 2), min(len(h.get("time") or []), i + 2))]
+    probs = series("precipitation_probability")
+    liquid = round(sum(series("rain")) + sum(series("showers")), 2)
+    peak_prob = max(probs) if probs else 0
+    rain_likelihood = peak_prob / 100 * 0.85
+    if liquid > 0:
+        rain_likelihood = max(rain_likelihood, min(0.95, 0.35 + liquid))
+    sun_access = 0.08 if low >= 90 else max(0.15, 1 - low / 130)
+    vis_factor = max(0.25, min(1.0, visibility_km / 12))
+    chance = min(85, round(100 * rain_likelihood * sun_access * vis_factor))
+    level = ("high" if chance >= 45 else "medium" if chance >= 25
+             else "low" if chance >= 10 else "unlikely")
+    look = (az + 180) % 360
+    check_start = sunset_dt - timedelta(minutes=35)
+    if level == "high":
+        headline = f"Turn around at {check_start:%H:%M} — rainbow odds are real"
+    elif level == "medium":
+        headline = f"Worth a turn-around check at {check_start:%H:%M}"
+    elif level == "low":
+        headline = "Only a slim rainbow chance tonight"
+    else:
+        headline = "No rainbow setup tonight — keep your eyes west"
+    if liquid <= 0 and peak_prob < 20:
+        detail = (f"The forecast is dry around sunset (peak rain chance "
+                  f"{peak_prob}%), so there is likely no rain curtain for "
+                  f"the low sun to light up. If a shower pops up anyway, "
+                  f"the bow would sit opposite the sun.")
+    elif low >= 80:
+        detail = (f"Rain is in play (peak chance {peak_prob}%, "
+                  f"{liquid:g} mm forecast), but low cloud at {low}% will "
+                  f"probably block the sun before it can light the shower.")
+    else:
+        detail = (f"Peak rain chance {peak_prob}% with {liquid:g} mm of "
+                  f"rain/showers forecast around sunset, low cloud only "
+                  f"{low}% and visibility {visibility_km:.0f} km — the "
+                  f"ingredients can line up if a shower sits opposite "
+                  f"the sun.")
+    return {
+        "chance_pct": chance, "level": level,
+        "look_degrees": look,
+        "look_compass": COMPASS8[round(look / 45) % 8],
+        "look_compass_zh": COMPASS8_ZH[round(look / 45) % 8],
+        "check_window": f"{check_start:%H:%M}–{sunset_dt:%H:%M}",
+        "check_start_iso": check_start.isoformat(),
+        "rain_probability_peak": peak_prob, "liquid_mm": liquid,
+        "low_cloud_pct": low, "visibility_km": round(visibility_km, 1),
+        "headline": headline, "detail": detail,
+        "instruction": (f"Put the sun at your back and face {look}° "
+                        f"{COMPASS8[round(look / 45) % 8]} — scan about 42° "
+                        f"around that point; a phone wide-angle lens fits "
+                        f"the whole arc."),
+        "method": ("rain likelihood × sun access through low cloud × "
+                   "visibility, capped at 85%; shower placement is the "
+                   "uncertain part"),
+    }
 
 def palette(score, low, mid, high, aqi_value, visibility_km):
     """Tonight's predicted colour palette, from the same forecast.
@@ -781,6 +850,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sr_az = sunrise_azimuth(d, lat)
     dawn_start = sunrise_dt - timedelta(minutes=18)
     dawn_leave = dawn_start - timedelta(minutes=spot[2] + 10)
+    rainbow = rainbow_watch(h, i, sunset_dt, az, low, vis)
     dawn = {"date": day, "sunrise": w["daily"]["sunrise"][di][11:16],
             "score": sr_score, "compass_degrees": sr_az,
             "compass": COMPASS8[round(sr_az / 45) % 8],
@@ -808,6 +878,14 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
              "text": f"Skip the ride; glance {az}° {COMPASS8[round(az / 45) % 8]} from a window"},
             {"time": sunset[11:16], "icon": "☀️", "text": "Sunset — save the trip for a better sky"},
         ]
+    if rainbow["chance_pct"] >= 25:
+        step = {"time": rainbow["check_window"].split("–")[0], "icon": "🌈",
+                "text": (f"Turn around: rainbow watch facing "
+                         f"{rainbow['look_degrees']}° {rainbow['look_compass']} "
+                         f"({rainbow['chance_pct']}% chance)")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     return {
         "date": day, "sunset": sunset[11:16], "sunrise": w["daily"]["sunrise"][di][11:16],
         "compass_degrees": az, "compass": COMPASS8[round(az / 45) % 8],
@@ -846,7 +924,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
-        "peak_glow": peak,
+        "peak_glow": peak, "rainbow": rainbow,
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
@@ -862,6 +940,11 @@ def advice(t):
         out.append("Skip the trip today; save the ride for a better sky.")
     if t["us_aqi"] is not None and t["us_aqi"] > 100:
         out.append(f"Air is {t['aqi_label']} (US AQI {t['us_aqi']}) — keep the ride easy.")
+    rb = t.get("rainbow") or {}
+    if rb.get("chance_pct", 0) >= 25:
+        out.append(f"🌈 {rb['headline']}: face {rb['look_degrees']}° "
+                   f"{rb['look_compass']} with the sun at your back "
+                   f"({rb['chance_pct']}% rainbow chance).")
     if t["rain_probability"] >= 20:
         out.append(f"Rain chance {t['rain_probability']}% — pack a light jacket.")
     if t["feels_like_c"] is not None:
@@ -902,6 +985,12 @@ def photo_tips(t):
     if t["rain_probability"] >= 20:
         tips.append(f"Rain chance {t['rain_probability']}%: wipe the lens often and "
                     "look for wet-ground reflections of the sky.")
+    rb = t.get("rainbow") or {}
+    if rb.get("chance_pct", 0) >= 25:
+        tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
+                       f"back to the sunset and shoot {rb['look_degrees']}° "
+                       f"{rb['look_compass']} on wide angle — the arc spans "
+                       f"about 42° around the antisolar point.")
     if t["wind_kmh"] >= 25:
         tips.append(f"Wind {t['wind_kmh']} km/h will shake a timelapse — brace the "
                     "phone on a bag or railing and use burst mode for stills.")
@@ -1759,6 +1848,10 @@ text-shadow:0 1px 5px rgba(0,0,0,.75)}
 .spotrow .bar i{display:block;height:100%;border-radius:99px;background:rgba(255,255,255,.45)}
 .spotrow.top .bar i{background:#ffd166}
 .spotrow.top .nm{font-weight:700}
+.rainbow{margin:4px 0 12px;border-radius:16px;padding:13px 15px;line-height:1.55;
+background:linear-gradient(90deg,rgba(255,90,90,.20),rgba(255,209,102,.20),rgba(90,220,140,.18),rgba(90,160,255,.20),rgba(180,110,255,.20));
+border:1px solid rgba(255,255,255,.4)}
+.rainbow .bar{margin:8px 0 6px}.rainbow .bar i{background:linear-gradient(90deg,#ff5a5a,#ffd166,#5adc8c,#5aa0ff,#b46eff)}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -1822,6 +1915,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="muted" id="paletteNote" style="margin-top:8px"></div></div>
 
 <div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
+<div class="rainbow" id="rainbow" aria-live="polite"></div>
 <ul id="phototips"></ul></div>
 
 <div class="card"><div class="muted">Best window countdown</div>
@@ -2076,6 +2170,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
+ const rb=T.rainbow;
+ $('rainbow').innerHTML=rb?`<b>🌈 Turn-around check — ${rb.chance_pct}% rainbow chance (${rb.level})</b>`+
+  `<div class="bar"><i style="width:${Math.max(2,rb.chance_pct)}%"></i></div>`+
+  `<div>${rb.headline}. ${rb.detail}</div>`+
+  `<div class="muted" style="margin-top:4px">${rb.instruction} Check ${rb.check_window}. `+
+  `How I got ${rb.chance_pct}%: ${rb.method}.</div>`:'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -2340,6 +2440,7 @@ async function copyPlan(btn){
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
+  ...(T.rainbow&&T.rainbow.chance_pct>=10?[`🌈 Rainbow watch ${T.rainbow.check_window}: ${T.rainbow.chance_pct}% chance facing ${T.rainbow.look_degrees}° ${T.rainbow.look_compass} — ${T.rainbow.headline}`]:[]),
   ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
   ...(T.model_check&&T.model_check.available?['🧪 Second opinion: '+T.model_check.headline]:[]),
   ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
