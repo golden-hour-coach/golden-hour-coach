@@ -4004,6 +4004,105 @@ def dark_sky_watch(h, di, sunset_dt, lat, lon, low, mid, high, vis,
                        "pollution is not in any forecast")}
 
 
+def horizon_watch(d, lat, sunset_dt, az, score, peak, storm_veto=False):
+    """Your skyline, not the textbook horizon.
+
+    Official sunset assumes a flat horizon, but most people watch over
+    roofs and trees: a skyline only 3 degrees high (a 10 m roof 190 m
+    away) hides the disc many minutes before the printed sunset, and
+    at high latitudes, where the sun sets at a shallow angle, the same
+    roof steals far more. From the same hour-angle geometry as the
+    twilight timeline the agent times when the disc's upper limb
+    crosses a raised horizon of 0-10 degrees (semidiameter plus
+    Bennett refraction, so 0 degrees reproduces the official sunset),
+    and the page lets you slide to your own skyline. The colour above
+    the skyline does not care: peak glow can still land after the
+    disc is gone, and the headline says so instead of sending you
+    home at disc-hidden. Degenerate polar geometry reports 'unknown'.
+    """
+    decl = math.radians(-23.44 * math.cos(
+        math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    def hour_angle(alt_deg):
+        cos_h = ((math.sin(math.radians(alt_deg))
+                  - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1 or cos_h > 1:
+            return None
+        return math.degrees(math.acos(cos_h))
+    def refraction_deg(angle):
+        # Bennett: arcminutes = cot(angle + 7.31/(angle+4.4)).
+        return (1.0 / math.tan(math.radians(
+            angle + 7.31 / (angle + 4.4)))) / 60.0
+    base = hour_angle(-0.833)
+    rows = []
+    if base is not None:
+        for angle in range(0, 11):
+            centre = angle - 0.267 - refraction_deg(angle)
+            h = hour_angle(centre)
+            if h is None:
+                continue
+            mins = (base - h) / 15 * 60  # minutes before official sunset
+            hidden = sunset_dt - timedelta(minutes=mins)
+            rows.append({
+                "angle_deg": angle,
+                "disc_hidden": f"{hidden:%H:%M}",
+                "minutes_before_sunset": round(mins),
+                "framed_by": f"{hidden - timedelta(minutes=10):%H:%M}",
+            })
+    examples = [
+        {"label": "a 6 m house 115 m away", "angle_deg": 3},
+        {"label": "a 10 m roof 190 m away", "angle_deg": 3},
+        {"label": "a 20 m block 230 m away", "angle_deg": 5},
+        {"label": "an 8 m tree 90 m away", "angle_deg": 5},
+        {"label": "a 15 m building 85 m away", "angle_deg": 10},
+    ]
+    method = ("disc upper limb crossing a raised horizon: hour-angle "
+              "geometry anchored on the forecast sunset, semidiameter "
+              "0.267 degrees plus Bennett refraction, so a 0 degree "
+              "skyline reproduces the official sunset; your exact "
+              "skyline angle is the uncertain part")
+    if len(rows) < 4:
+        return {"level": "unknown", "rows": [], "examples": examples,
+                "headline": ("🏙️ Horizon coach: the sun's path is too "
+                             "shallow here today to time a raised "
+                             "skyline honestly."),
+                "detail": ("Degenerate solar geometry for this date and "
+                           "latitude — no disc-hidden time is invented."),
+                "actions": [], "method": method}
+    three = next(r for r in rows if r["angle_deg"] == 3)
+    peak_time = (peak or {}).get("peak_time")
+    headline = (f"Official sunset {sunset_dt:%H:%M} assumes a flat "
+                f"horizon — a 3° skyline toward {az}° hides the disc "
+                f"at {three['disc_hidden']}, "
+                f"{three['minutes_before_sunset']} min early tonight.")
+    detail = (f"Slide to your own skyline below: a fist at arm's "
+              f"length is about 10°, three fingers about 5°, a thumb "
+              f"about 2° (hands vary, so treat it as a guide). "
+              + (f"Colour above the skyline can still peak at "
+                 f"{peak_time} — disc-hidden is not home time."
+                 if peak_time else
+                 "Colour above the skyline outlasts the disc — "
+                 "disc-hidden is not home time."))
+    actions = [
+        {"icon": "✊", "text": ("Estimate your skyline toward "
+                               f"{az}° with your hand, then set the "
+                               "slider — the plan re-times itself.")},
+        {"icon": "⏰", "text": ("Be framed 10 minutes before your "
+                               "disc-hidden time, not before the "
+                               "printed sunset.")},
+        {"icon": "↔️", "text": ("A few steps sideways or one floor up "
+                               "can drop a roofline by degrees — "
+                               "cheaper than arriving earlier.")},
+    ]
+    if storm_veto:
+        headline = ("🏙️ Horizon coach stands down tonight — the "
+                    "thunderstorm veto wins; the skyline maths is "
+                    "here for the next clear evening. " + headline)
+    return {"level": "coach", "rows": rows, "examples": examples,
+            "three_deg": three, "headline": headline,
+            "detail": detail, "actions": actions, "method": method}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -4198,6 +4297,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _moonrise = moonrise_watch(sunset_dt, lat, lon, az, low, mid, _moon,
                                score, storm_veto=storm["veto"])
     _decl = compass_declination(lat, lon, az)
+    _horizon = horizon_watch(d, lat, sunset_dt, az, score, peak,
+                             storm_veto=storm["veto"])
     if _moonrise["level"] in ("golden", "possible") and score >= 40 \
             and not storm["veto"] and _moonrise["moonrise"]:
         step = {"time": _moonrise["moonrise"], "icon": "🌕",
@@ -4273,7 +4374,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "uv": _uv, "thermal": _thermal, "daylight": _daylight,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark, "moonrise": _moonrise,
-        "compass_declination": _decl,
+        "compass_declination": _decl, "horizon": _horizon,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -4428,14 +4529,6 @@ def advice(t):
         out.append("Skip the trip today; save the ride for a better sky.")
     if t["us_aqi"] is not None and t["us_aqi"] > 100:
         out.append(f"Air is {t['aqi_label']} (US AQI {t['us_aqi']}) — keep the ride easy.")
-    mr = t.get("moonrise") or {}
-    if mr.get("level") in ("golden", "possible") \
-            and not (t.get("storm") or {}).get("veto"):
-        tips.insert(1, f"🌕 Moonrise shot {mr['moonrise']}: turn your "
-                       f"back to the afterglow and shoot "
-                       f"{mr['moonrise_degrees']}° {mr['moonrise_compass']} "
-                       f"on your longest lens — the first 15 minutes "
-                       f"look largest; expose for the moon's surface.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         out.append(f"🌈 {rb['headline']}: face {rb['look_degrees']}° "
@@ -4453,16 +4546,6 @@ def advice(t):
     gl = t.get("glare") or {}
     if gl.get("level") in ("high", "medium"):
         out.append("🕶️ " + gl["headline"])
-    th = t.get("thermal") or {}
-    if th.get("kind") == "heat" and th.get("level") in ("high", "moderate"):
-        add("🧂", f"Electrolytes + ≈{th.get('water_ml')} ml water",
-            f"shade-WBGT {th.get('wbgt_shade_c')}°C on the ride out; "
-            "salt as well as water for the whole trip",
-            th.get("level") == "high")
-    if th.get("kind") == "cold" and th.get("level") in ("high", "moderate"):
-        add("🧣", "Mittens + neck/ear cover",
-            f"wind chill {th.get('wind_chill_c')}°C on the moving bike "
-            "coming home", th.get("level") == "high")
     gr = t.get("ground") or {}
     if gr.get("state") in ("puddles", "wet") and t["score"] >= 40:
         out.append(gr["headline"])
@@ -4498,6 +4581,11 @@ def advice(t):
     cd = t.get("compass_declination") or {}
     if cd.get("level") == "notable" and not storm.get("veto"):
         out.append(cd["headline"])
+    hz = t.get("horizon") or {}
+    if hz.get("level") == "coach" and t["score"] >= 40 \
+            and not storm.get("veto"):
+        out.append("🏙️ " + hz["headline"] + " Check your skyline "
+                   "with the horizon slider in tonight's plan.")
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -4606,6 +4694,23 @@ def photo_tips(t):
                           else " for the star fields")
                        + " — longer trails the stars; focus on a "
                        "bright star at 10x zoom first.")
+    mr = t.get("moonrise") or {}
+    if mr.get("level") in ("golden", "possible") \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🌕 Moonrise shot {mr['moonrise']}: turn your "
+                       f"back to the afterglow and shoot "
+                       f"{mr['moonrise_degrees']}° {mr['moonrise_compass']} "
+                       f"on your longest lens — the first 15 minutes "
+                       f"look largest; expose for the moon's surface.")
+    hz = t.get("horizon") or {}
+    if hz.get("level") == "coach" and t["score"] >= 60 \
+            and not (t.get("storm") or {}).get("veto"):
+        _three = hz.get("three_deg") or {}
+        tips.insert(1, f"🏙️ Skyline shot: a 3° roofline hides the "
+                       f"disc at {_three.get('disc_hidden')} tonight, "
+                       f"before the printed sunset — frame the disc "
+                       f"meeting the skyline, then stay for the colour "
+                       f"above it.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -4709,6 +4814,16 @@ def kit_list(t):
             "a strong sky deserves a steady timelapse")
     if t["rain_probability"] >= 20:
         add("🧽", "Lens cloth", "drops on the lens ruin the shot")
+    th = t.get("thermal") or {}
+    if th.get("kind") == "heat" and th.get("level") in ("high", "moderate"):
+        add("🧂", f"Electrolytes + ≈{th.get('water_ml')} ml water",
+            f"shade-WBGT {th.get('wbgt_shade_c')}°C on the ride out; "
+            "salt as well as water for the whole trip",
+            th.get("level") == "high")
+    if th.get("kind") == "cold" and th.get("level") in ("high", "moderate"):
+        add("🧣", "Mittens + neck/ear cover",
+            f"wind chill {th.get('wind_chill_c')}°C on the moving bike "
+            "coming home", th.get("level") == "high")
     kit.sort(key=lambda k: not k["essential"])
     return kit[:6]
 
@@ -5245,6 +5360,9 @@ def calendar_feed(result):
                 + ([f"Moonrise: {d['moonrise']['headline']}"]
                    if (d.get("moonrise") or {}).get("level")
                    in ("golden", "possible") else [])
+                + ([f"Horizon: {d['horizon']['headline']}"]
+                   if (d.get("horizon") or {}).get("level")
+                   == "coach" else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -5480,8 +5598,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky,.moonrise,.declination{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul,.moonrise ul,.declination ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky,.moonrise,.declination,.horizon{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul,.moonrise ul,.declination ul,.horizon ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -5713,6 +5831,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="darksky" id="darksky" aria-live="polite"></div>
 <div class="moonrise" id="moonrise" aria-live="polite"></div>
 <div class="declination" id="declination" aria-live="polite"></div>
+<div class="horizon" id="horizon" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -6097,6 +6216,17 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${cd.detail}</div>`+
   (cd.actions&&cd.actions.length?`<ul>`+cd.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${cd.method}.</div>`:'';
+ const hz=T.horizon;
+ $('horizon').innerHTML=hz?`<b>🏙️ Horizon coach — your skyline, not the textbook horizon</b>`+
+  `<div style="margin-top:4px">${hz.headline}</div>`+
+  (hz.rows&&hz.rows.length?`<div style="margin-top:10px"><label for="horizonSlider">Your skyline toward ${T.compass_degrees}° ${T.compass}: <b id="horizonDeg"></b></label><br>`+
+   `<input id="horizonSlider" type="range" min="0" max="10" step="1" style="width:100%;max-width:420px" oninput="horizonPick(this.value)" aria-label="Skyline height in degrees">`+
+   `<div id="horizonPick" style="margin-top:4px"></div></div>`:'')+
+  `<div class="muted" style="margin-top:4px">${hz.detail}</div>`+
+  (hz.actions&&hz.actions.length?`<ul>`+hz.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${hz.method}.</div>`:'';
+ if(hz&&hz.rows&&hz.rows.length){let v=3;try{v=Math.min(10,Math.max(0,parseInt(localStorage.getItem('ghc-horizon-deg')||'3',10)||0));}catch(e){}
+  const sl=$('horizonSlider'); if(sl){sl.value=v; horizonPick(v,true);}}
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -6409,6 +6539,17 @@ async function save(){
  const j=await (await fetch('/api/today',{method:'POST'})).json();
  $('saved').textContent='journal: '+j.journal.saved_via; hist();
 }
+function horizonPick(v,quiet){
+ v=Math.min(10,Math.max(0,parseInt(v,10)||0));
+ if(!quiet){try{localStorage.setItem('ghc-horizon-deg',String(v));}catch(e){}}
+ const deg=$('horizonDeg'), out=$('horizonPick');
+ if(deg)deg.textContent=v+'°';
+ if(!out||!T||!T.horizon||!T.horizon.rows)return;
+ const r=T.horizon.rows.find(x=>x.angle_deg===v)||T.horizon.rows[0];
+ if(!r){out.textContent='';return;}
+ out.innerHTML=v===0?`🏙️ Flat horizon: the disc sets at the printed sunset <b>${T.sunset}</b> — be framed by <b>${r.framed_by}</b>.`
+  :`🏙️ A <b>${v}°</b> skyline hides the disc at <b>${r.disc_hidden}</b> — <b>${r.minutes_before_sunset} min</b> before the printed sunset. Be framed by <b>${r.framed_by}</b>; colour above the skyline can still peak later.`;
+}
 async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
   ...(T.briefing?['🎙️ '+T.briefing.text]:[]),
@@ -6435,6 +6576,10 @@ async function copyPlan(btn){
   ...(T.dark_sky&&['promising','possible'].includes(T.dark_sky.level)?['🔭 '+T.dark_sky.headline+' '+T.dark_sky.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.moonrise&&['golden','possible','evening'].includes(T.moonrise.level)?['🌕 '+T.moonrise.headline+' '+T.moonrise.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.compass_declination?['🧭 Compass correction: '+T.compass_declination.headline+' '+T.compass_declination.detail]:[]),
+  ...(()=>{if(!T.horizon||!T.horizon.rows||!T.horizon.rows.length)return[];
+   let v=3;try{v=Math.min(10,Math.max(0,parseInt(localStorage.getItem('ghc-horizon-deg')||'3',10)||0));}catch(e){}
+   const r=T.horizon.rows.find(x=>x.angle_deg===v); if(!r)return[];
+   return[`🏙️ Horizon: my ${v}° skyline hides the disc at ${r.disc_hidden} (${r.minutes_before_sunset} min before the printed sunset) — be framed by ${r.framed_by}.`];})(),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
