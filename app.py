@@ -1439,6 +1439,119 @@ def camera_coach(score, low, mid, high, vis, aqi_value, peak):
                        "low-cloud lid and haze. Starting points only — "
                        "check the histogram and bracket.")}
 
+def shadow_coach(d, lat, sunset_dt, az, low, mid, high, score, peak,
+                 storm_veto=False):
+    """Shadow & portrait-light coach: where the light actually falls.
+
+    Camera settings say how to expose; they do not say where to stand.
+    From the same solar geometry as the twilight timeline this works
+    out the sun's altitude through the golden window, so a shadow's
+    length (height / tan altitude) and direction (opposite the sun's
+    azimuth at that minute) are known before arrival — then it turns
+    tonight's sunset azimuth into three portrait setups with exact
+    compass directions: backlit silhouette, raking side light, and
+    warm front light. Forecast cloud decides whether hard shadows
+    exist at all: a sealed low-cloud lid means soft, directionless
+    light and the coach says so instead of promising long shadows.
+    """
+    decl = math.radians(-23.44 * math.cos(math.radians(
+        360 / 365 * (d.timetuple().tm_yday + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    def hour_angle(alt_deg):
+        cos_h = ((math.sin(math.radians(alt_deg))
+                  - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1 or cos_h > 1:
+            return None
+        return math.degrees(math.acos(cos_h))
+    base = hour_angle(-0.833)
+    direct_pct = round(100 * (1 - low / 100) * (1 - 0.5 * mid / 100)
+                       * (1 - 0.25 * high / 100))
+    rows = []
+    if base is not None:
+        for label, offset in (("Golden hour", -60), ("Half hour out", -30),
+                              ("Best window", -17),
+                              ("Peak glow", peak["offset_minutes"])):
+            h_ang = math.radians(base + offset / 4.0)  # 15°/hour
+            sin_alt = (math.sin(phi) * math.sin(decl)
+                       + math.cos(phi) * math.cos(decl) * math.cos(h_ang))
+            alt = math.degrees(math.asin(max(-1, min(1, sin_alt))))
+            if alt <= 0.3:
+                continue
+            cos_a = ((math.sin(decl) - math.sin(math.radians(alt))
+                      * math.sin(phi))
+                     / max(1e-6, math.cos(math.radians(alt))
+                           * math.cos(phi)))
+            sun_az = 360 - math.degrees(math.acos(max(-1, min(1, cos_a))))
+            shadow_dir = round(sun_az + 180) % 360
+            mult = 1 / math.tan(math.radians(alt))
+            rows.append({
+                "label": label,
+                "time": f"{sunset_dt + timedelta(minutes=offset):%H:%M}",
+                "sun_altitude_deg": round(alt, 1),
+                "shadow_multiple": round(min(mult, 99), 1),
+                "shadow_degrees": shadow_dir,
+                "shadow_compass": COMPASS8[round(shadow_dir / 45) % 8]})
+    peak_row = next((r for r in rows if r["label"] == "Peak glow"), None) \
+        or next((r for r in rows if r["label"] == "Best window"), None) \
+        or (rows[-1] if rows else None)
+    mult_txt = (">25" if peak_row and peak_row["shadow_multiple"] > 25
+                else f"{peak_row['shadow_multiple']:g}" if peak_row else "")
+    side_a, side_b = (az + 90) % 360, (az - 90) % 360
+    setups = [
+        {"icon": "🌇", "name": "Backlit silhouette",
+         "camera_degrees": az,
+         "camera_compass": COMPASS8[round(az / 45) % 8],
+         "how": "subject between you and the sun; expose for the sky"},
+        {"icon": "↔️", "name": "Raking side light",
+         "camera_degrees": side_a,
+         "camera_compass": COMPASS8[round(side_a / 45) % 8],
+         "how": (f"or face {side_b}° {COMPASS8[round(side_b / 45) % 8]} — "
+                 "sun rakes across faces and texture, half in shade")},
+        {"icon": "☀️", "name": "Warm front light",
+         "camera_degrees": (az + 180) % 360,
+         "camera_compass": COMPASS8[round((az + 180) % 360 / 45) % 8],
+         "how": "sun behind you; faces glow warm, sky behind them is plain"},
+    ]
+    if storm_veto:
+        level = "veto"
+        headline = ("No shadow play tonight — the thunderstorm veto keeps "
+                    "you indoors; this geometry is for the next clear "
+                    "evening.")
+    elif not rows:
+        level = "unknown"
+        headline = ("The sun's path tonight is too shallow to call shadow "
+                    "lengths honestly — judge the light on the spot.")
+    elif direct_pct < 25:
+        level = "soft"
+        headline = (f"Soft, directionless light tonight: only ≈{direct_pct}% "
+                    "direct sun gets through the cloud, so shadows will be "
+                    "faint smudges, not lines — flattering for faces, "
+                    "useless for shadow geometry.")
+    elif score < 40:
+        level = "passing"
+        headline = (f"If you pass a viewpoint anyway, at {peak_row['time']} "
+                    f"shadows stretch ≈{mult_txt}× "
+                    f"their height toward {peak_row['shadow_degrees']}° "
+                    f"{peak_row['shadow_compass']} — the one shot a flat "
+                    "sky still offers.")
+    else:
+        level = "long"
+        headline = (f"At {peak_row['label'].lower()} ({peak_row['time']}) the sun sits "
+                    f"{peak_row['sun_altitude_deg']:g}° up, so shadows "
+                    f"stretch ≈{mult_txt}× their "
+                    f"height toward {peak_row['shadow_degrees']}° "
+                    f"{peak_row['shadow_compass']} — line a subject up "
+                    "along that shadow for the classic golden-hour frame.")
+    return {"level": level, "direct_sun_pct": direct_pct,
+            "headline": headline, "rows": rows, "setups": setups,
+            "method": ("Sun altitude/azimuth from solar geometry anchored "
+                       "on the forecast sunset; shadow length = height / "
+                       "tan(altitude), direction opposite the sun. Direct-"
+                       "sun share from forecast low/mid/high cloud — thin "
+                       "cloud softens shadow edges before it shortens "
+                       "them.")}
+
 def ride_home(h, i, sunset_dt, best_end, spot, score, twilight, rw, moon):
     """The leg every sunset plan forgets: getting home in the dark.
 
@@ -1985,6 +2098,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
+        "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
+                               score, peak, storm_veto=storm["veto"]),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
@@ -3168,6 +3283,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
 <div class="rainbow" id="rainbow" aria-live="polite"></div>
 <div class="camera" id="camera" aria-live="polite"></div>
+<div class="camera" id="shadow" aria-live="polite"></div>
 <ul id="phototips"></ul></div>
 
 <div class="card"><div class="muted">Best window countdown</div>
@@ -3455,6 +3571,14 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   cam.rows.map(r=>`<div class="camrow"><span>${r.shot} <span class="muted">${r.time}</span></span>`+
    `<span><span class="set">${r.settings.text}</span> <span class="muted">· phone: ${r.phone} — ${r.why}</span></span></div>`).join('')+
   `<div class="muted" style="margin-top:6px">How I got these: ${cam.method}</div>`:'';
+ const sh=T.shadow;
+ $('shadow').innerHTML=sh?`<b>👤 Shadow &amp; portrait light — where to stand</b>`+
+  `<div class="muted" style="margin-top:4px">${sh.headline}</div>`+
+  (sh.rows||[]).map(r=>`<div class="camrow"><span>${r.label} <span class="muted">${r.time}</span></span>`+
+   `<span><span class="set">shadow ≈${r.shadow_multiple>25?'>25':r.shadow_multiple}× height → ${r.shadow_degrees}° ${r.shadow_compass}</span> <span class="muted">· sun ${r.sun_altitude_deg}° up</span></span></div>`).join('')+
+  (sh.setups||[]).map(s=>`<div class="camrow"><span>${s.icon} ${s.name}</span>`+
+   `<span><span class="set">camera faces ${s.camera_degrees}° ${s.camera_compass}</span> <span class="muted">· ${s.how}</span></span></div>`).join('')+
+  `<div class="muted" style="margin-top:6px">How I got these: ${sh.method}</div>`:'';
  const rb=T.rainbow;
  $('rainbow').innerHTML=rb?`<b>🌈 Turn-around check — ${rb.chance_pct}% rainbow chance (${rb.level})</b>`+
   `<div class="bar"><i style="width:${Math.max(2,rb.chance_pct)}%"></i></div>`+
@@ -3768,6 +3892,7 @@ async function copyPlan(btn){
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
     ' · Afterglow '+T.camera.rows[3].time+': '+T.camera.rows[3].settings.text]:[]),
+  ...(T.shadow?['👤 '+T.shadow.headline+' Setups: '+T.shadow.setups.map(s=>s.name+' facing '+s.camera_degrees+'° '+s.camera_compass).join(' · ')]:[]),
   ...(T.rainbow&&T.rainbow.chance_pct>=10?[`🌈 Rainbow watch ${T.rainbow.check_window}: ${T.rainbow.chance_pct}% chance facing ${T.rainbow.look_degrees}° ${T.rainbow.look_compass} — ${T.rainbow.headline}`]:[]),
   ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
   ...(T.contingency?['🛟 '+T.contingency.headline,
