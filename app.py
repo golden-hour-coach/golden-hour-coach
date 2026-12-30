@@ -449,6 +449,154 @@ def moonrise_watch(sunset_dt, lat, lon, az, low, mid, moon, score,
                        "and forecast cloud; good to a few minutes and "
                        "a compass point, no extra API call")}
 
+# WMM2025 Gauss coefficients (n, m, g, h in nT), truncated at degree 8.
+# Source: NOAA/NCEI World Magnetic Model 2025 coefficient file (public
+# domain). A centred dipole alone misstates declination by 10°+ in
+# places (e.g. western Europe), so the coach carries the real model.
+_WMM2025 = (
+    (1,0,-29351.8,0.0), (1,1,-1410.8,4545.4), (2,0,-2556.6,0.0), (2,1,2951.1,-3133.6),
+    (2,2,1649.3,-815.1), (3,0,1361.0,0.0), (3,1,-2404.1,-56.6), (3,2,1243.8,237.5),
+    (3,3,453.6,-549.5), (4,0,895.0,0.0), (4,1,799.5,278.6), (4,2,55.7,-133.9),
+    (4,3,-281.1,212.0), (4,4,12.1,-375.6), (5,0,-233.2,0.0), (5,1,368.9,45.4),
+    (5,2,187.2,220.2), (5,3,-138.7,-122.9), (5,4,-142.0,43.0), (5,5,20.9,106.1),
+    (6,0,64.4,0.0), (6,1,63.8,-18.4), (6,2,76.9,16.8), (6,3,-115.7,48.8),
+    (6,4,-40.9,-59.8), (6,5,14.9,10.9), (6,6,-60.7,72.7), (7,0,79.5,0.0),
+    (7,1,-77.0,-48.9), (7,2,-8.8,-14.4), (7,3,59.3,-1.0), (7,4,15.8,23.4),
+    (7,5,2.5,-7.4), (7,6,-11.1,-25.1), (7,7,14.2,-2.3), (8,0,23.2,0.0),
+    (8,1,10.8,7.1), (8,2,-17.5,-12.6), (8,3,2.0,11.4), (8,4,-21.7,-9.7),
+    (8,5,16.9,12.7), (8,6,15.0,0.7), (8,7,-16.8,-5.2), (8,8,0.9,3.9),
+)
+
+
+def _schmidt_legendre(lat_deg, nmax=8):
+    """Schmidt semi-normalised P_n^m(sin lat) for n <= nmax."""
+    x = math.sin(math.radians(lat_deg))
+    s_ = math.sqrt(max(0.0, 1 - x * x))
+    u = {(0, 0): 1.0}
+    for m in range(nmax + 1):
+        if m:
+            u[(m, m)] = (2 * m - 1) * s_ * u[(m - 1, m - 1)]
+        if m < nmax:
+            u[(m + 1, m)] = (2 * m + 1) * x * u[(m, m)]
+        for n in range(m + 2, nmax + 1):
+            u[(n, m)] = ((2 * n - 1) * x * u[(n - 1, m)]
+                         - (n + m - 1) * u[(n - 2, m)]) / (n - m)
+    return {(n, m): v * (1.0 if m == 0 else math.sqrt(
+        2 * math.factorial(n - m) / math.factorial(n + m)))
+        for (n, m), v in u.items()}
+
+
+def compass_declination(lat, lon, az):
+    """True north vs the needle: magnetic declination where you stand.
+
+    Every bearing on this page is a true azimuth, but a phone compass
+    that is not set to true north reads magnetic north — a few degrees
+    off in much of the world, 10-25° off in places like eastern North
+    America, South Africa or Siberia, enough to face the wrong gap in
+    the skyline. Declination (east positive) comes from the WMM2025
+    spherical-harmonic model truncated at degree 8 on a spherical
+    Earth, epoch 2025, no extra API call: good to roughly a degree,
+    honestly labelled approximate — crustal anomalies and a badly
+    calibrated phone can add more. Near the magnetic poles the
+    horizontal field fades and a compass stops meaning much, so that
+    reports 'unknown' instead of a confident number.
+    """
+    true_az = round(az) % 360
+    true_compass = COMPASS8[round(true_az / 45) % 8]
+    method = ("WMM2025 (NOAA/NCEI, public domain) spherical harmonics "
+              "truncated at degree 8 on a spherical Earth, epoch 2025; "
+              "approximate to ~1°, local anomalies and phone "
+              "calibration can add more; no extra API call")
+    if abs(lat) > 85:
+        return {"level": "unknown", "declination_deg": None,
+                "declination_label": None,
+                "true_azimuth_deg": true_az, "true_compass": true_compass,
+                "magnetic_azimuth_deg": None, "magnetic_compass": None,
+                "headline": ("🧭 Too close to the pole for a compass "
+                             "correction — face the sun itself, not "
+                             "the needle."),
+                "detail": ("Why: at this latitude magnetic north "
+                           "swings wildly with small moves, so no "
+                           "honest single correction exists."),
+                "actions": [{"icon": "🧭", "text": (
+                    "Use the sun's position or a GPS heading instead "
+                    "of a magnetic compass here")}],
+                "method": method}
+    lam = math.radians(lon)
+    eps = 1e-4  # radians of latitude, for dP/dtheta by difference
+    d_eps = math.degrees(eps)
+    p0 = _schmidt_legendre(lat)
+    pp = _schmidt_legendre(lat + d_eps)
+    pm = _schmidt_legendre(lat - d_eps)
+    sin_theta = math.cos(math.radians(lat))
+    north = east = 0.0
+    for n, m, g, h in _WMM2025:
+        cm, sm = math.cos(m * lam), math.sin(m * lam)
+        # dP/dtheta = -dP/d(latitude); X (north) = sum t * dP/dtheta
+        north += (g * cm + h * sm) * (-(pp[(n, m)] - pm[(n, m)])
+                                      / (2 * eps))
+        if m:
+            east += (m / sin_theta) * p0[(n, m)] * (g * sm - h * cm)
+    horiz = math.hypot(north, east)
+    if horiz < 2000:  # nT: needle barely knows which way is north
+        return {"level": "unknown", "declination_deg": None,
+                "declination_label": None,
+                "true_azimuth_deg": true_az, "true_compass": true_compass,
+                "magnetic_azimuth_deg": None, "magnetic_compass": None,
+                "headline": ("🧭 The horizontal magnetic field is too "
+                             "weak here for a compass correction — "
+                             "face the sun itself, not the needle."),
+                "detail": (f"Why: horizontal field ≈{horiz:.0f} nT; "
+                           "near a magnetic pole a compass reading "
+                           "is mostly noise and local metal."),
+                "actions": [{"icon": "🧭", "text": (
+                    "Use the sun's position or a GPS heading instead "
+                    "of a magnetic compass here")}],
+                "method": method}
+    decl = math.degrees(math.atan2(east, north))
+    if decl <= -179.95:  # keep the rounded value in (-180, 180]
+        decl += 360
+    mag_az = round(true_az - decl) % 360
+    mag_compass = COMPASS8[round(mag_az / 45) % 8]
+    label = f"{abs(decl):.1f}° {'E' if decl >= 0 else 'W'}"
+    signed = f"{decl:+.0f}°"
+    if abs(decl) < 1:
+        level = "negligible"
+        headline = (f"🧭 Magnetic north ≈ true north here "
+                    f"(declination {label}) — face {true_az}° "
+                    f"{true_compass} on any compass setting.")
+    else:
+        level = "notable" if abs(decl) >= 5 else "mild"
+        headline = (f"🧭 Face {true_az}° {true_compass} true — a "
+                    f"magnetic compass reads ≈{mag_az}° here "
+                    f"(declination {signed}, approx.).")
+    detail = ("Why: bearings on this page are true azimuths. If your "
+              "phone compass is set to true north, use "
+              f"{true_az}°; if it reads magnetic north, the same "
+              f"direction shows ≈{mag_az}° here.")
+    actions = [{"icon": "🧭", "text": (
+        "Check the compass setting first: true-north mode wants "
+        f"{true_az}°, magnetic mode ≈{mag_az}°")},
+        {"icon": "🚲", "text": (
+            "Calibrate away from the bike, car keys and railings — "
+            "nearby metal bends the needle more than declination "
+            "does")}]
+    if level == "notable":
+        actions.insert(1, {"icon": "⚠️", "text": (
+            f"Following {true_az}° on a magnetic compass here "
+            f"points ≈{abs(round(decl))}° off the sunset — the "
+            "correction is the difference between the right gap "
+            "and the wrong one")})
+    return {"level": level, "declination_deg": round(decl, 1),
+            "declination_label": label,
+            "true_azimuth_deg": true_az, "true_compass": true_compass,
+            "magnetic_azimuth_deg": mag_az,
+            "magnetic_compass": mag_compass,
+            "horizontal_field_nt": round(horiz),
+            "headline": headline, "detail": detail,
+            "actions": actions, "method": method}
+
+
 
 # name, peak (month, day), active days before/after peak, ZHR, radiant,
 # favoured hemisphere, activity width (sigma, days), character note.
@@ -4049,6 +4197,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                            storm_veto=storm["veto"])
     _moonrise = moonrise_watch(sunset_dt, lat, lon, az, low, mid, _moon,
                                score, storm_veto=storm["veto"])
+    _decl = compass_declination(lat, lon, az)
     if _moonrise["level"] in ("golden", "possible") and score >= 40 \
             and not storm["veto"] and _moonrise["moonrise"]:
         step = {"time": _moonrise["moonrise"], "icon": "🌕",
@@ -4124,6 +4273,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "uv": _uv, "thermal": _thermal, "daylight": _daylight,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark, "moonrise": _moonrise,
+        "compass_declination": _decl,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -4345,6 +4495,9 @@ def advice(t):
     if mr.get("level") in ("golden", "possible") \
             and not storm.get("veto"):
         out.append(mr["headline"])
+    cd = t.get("compass_declination") or {}
+    if cd.get("level") == "notable" and not storm.get("veto"):
+        out.append(cd["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -5327,8 +5480,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky,.moonrise{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul,.moonrise ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky,.moonrise,.declination{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul,.moonrise ul,.declination ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -5559,6 +5712,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="planets" id="planets" aria-live="polite"></div>
 <div class="darksky" id="darksky" aria-live="polite"></div>
 <div class="moonrise" id="moonrise" aria-live="polite"></div>
+<div class="declination" id="declination" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -5937,6 +6091,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mr.detail}</div>`+
   (mr.actions&&mr.actions.length?`<ul>`+mr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${mr.method}.</div>`:'';
+ const cd=T.compass_declination;
+ $('declination').innerHTML=cd?`<b>🧭 Compass correction — true vs magnetic north</b>`+
+  `<div style="margin-top:4px">${cd.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${cd.detail}</div>`+
+  (cd.actions&&cd.actions.length?`<ul>`+cd.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${cd.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -6274,6 +6434,7 @@ async function copyPlan(btn){
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.dark_sky&&['promising','possible'].includes(T.dark_sky.level)?['🔭 '+T.dark_sky.headline+' '+T.dark_sky.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.moonrise&&['golden','possible','evening'].includes(T.moonrise.level)?['🌕 '+T.moonrise.headline+' '+T.moonrise.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.compass_declination?['🧭 Compass correction: '+T.compass_declination.headline+' '+T.compass_declination.detail]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
