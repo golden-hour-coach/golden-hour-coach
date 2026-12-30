@@ -1470,6 +1470,124 @@ def fog_frost_watch(h, i, sunset_dt, score):
                        "freezing air with moisture deposits frost")}
 
 
+def ground_watch(h, di, i, score, az, temp_c, wind_kmh):
+    """The ground remembers today's rain even when the sky has cleared.
+
+    Everyone scores the sky; nobody scores the pavement. Rain that fell
+    earlier in the day decides two things at sunset: whether puddles
+    will mirror the sky (the best free foreground there is) and whether
+    the ride is on wet, slippery surfaces. Hourly rain/showers from
+    midnight to the sunset hour are decayed with a drying half-life
+    that shortens in warm, windy air, giving a wetness index in
+    millimetre-equivalents. Missing rain data reports 'unknown', never
+    an assumed dry road."""
+    rain = h.get("rain") or []
+    showers = h.get("showers") or []
+    times = h.get("time") or []
+    if not rain and not showers:
+        return {"state": "unknown", "reflection": "unknown",
+                "headline": "Ground check unavailable right now.",
+                "detail": ("The forecast carried no hourly rain amounts, "
+                           "so I cannot tell whether the ground will be "
+                           "wet — look for puddles yourself."),
+                "actions": [], "rain_today_mm": None, "wetness_mm": None,
+                "last_rain_at": None, "hours_since_rain": None,
+                "method": "hourly rain/showers since midnight, decayed "
+                          "by a drying half-life"}
+    start = di * 24
+    hourly = []
+    for j in range(start, i + 1):
+        mm = ((rain[j] if j < len(rain) and rain[j] is not None else 0)
+              + (showers[j] if j < len(showers)
+                 and showers[j] is not None else 0))
+        hourly.append((j, mm))
+    total = round(sum(mm for _, mm in hourly), 1)
+    wet_hours = [(j, mm) for j, mm in hourly if mm >= 0.1]
+    last_j = wet_hours[-1][0] if wet_hours else None
+    hours_since = (i - last_j) if last_j is not None else None
+    last_rain_at = (times[last_j][11:16]
+                    if last_j is not None and last_j < len(times) else None)
+    # Drying half-life: warm and windy air dries pavement in a few
+    # hours; cold, still air keeps it wet into the evening.
+    half_life = 8.0
+    if temp_c is not None:
+        half_life -= max(0.0, temp_c - 12) / 4
+        half_life += max(0.0, 5 - temp_c) / 3
+    half_life -= min(3.0, (wind_kmh or 0) / 12)
+    half_life = max(3.0, min(12.0, half_life))
+    wetness = round(sum(mm * 0.5 ** ((i - j) / half_life)
+                        for j, mm in hourly), 2)
+    if wetness >= 2.0 or (total >= 5 and hours_since is not None
+                          and hours_since <= 3):
+        state = "puddles"
+    elif wetness >= 0.8:
+        state = "wet"
+    elif wetness >= 0.25:
+        state = "damp"
+    else:
+        state = "dry"
+    facing = f"{round(az) % 360}° {COMPASS8[round(az / 45) % 8]}"
+    if state in ("puddles", "wet") and score >= 60:
+        reflection = "high"
+    elif state in ("puddles", "wet", "damp") and score >= 40:
+        reflection = "medium"
+    elif state == "dry":
+        reflection = "none"
+    else:
+        reflection = "low"
+    facts = (f"{total:g} mm of rain/showers forecast from midnight to "
+             f"the sunset hour"
+             + (f", last of it around {last_rain_at} "
+                f"({hours_since} h before sunset)"
+                if last_rain_at else ", none of it today")
+             + f"; drying half-life ≈ {half_life:.0f} h at "
+               f"{temp_c if temp_c is not None else '—'}°C and "
+               f"{round(wind_kmh or 0)} km/h wind")
+    actions = []
+    if state == "puddles":
+        headline = ("💧 Puddles likely at sunset — the ground will "
+                    "mirror the sky if you get low.")
+        if score >= 40:
+            actions.append({"icon": "🪞", "text": (
+                f"Puddle-mirror shot: put the phone just above a puddle "
+                f"facing {facing}, tap the reflected sky to expose for "
+                f"it, and the sunset doubles itself for free.")})
+        actions.append({"icon": "🚲", "text": (
+            "Wet-road ride: painted lines, manhole covers and wet "
+            "leaves are slippery — brake earlier, corner upright, "
+            "expect spray without mudguards.")})
+    elif state == "wet":
+        headline = "💧 Ground still wet at sunset — reflections and slippery patches."
+        if score >= 40:
+            actions.append({"icon": "🪞", "text": (
+                f"Wet pavement sheen: shoot low facing {facing} so the "
+                f"damp ground catches the colour; a sheltered puddle "
+                f"may still hold a mirror.")})
+        actions.append({"icon": "🚲", "text": (
+            "Damp surfaces brake longer than dry ones — ease off "
+            "before junctions and painted markings.")})
+    elif state == "damp":
+        headline = "Ground mostly dried, damp in the shade — no mirror, minor slip risk."
+        actions.append({"icon": "🍂", "text": (
+            "Shaded corners and leaf litter may still be slick; the "
+            "open road should be fine.")})
+    else:
+        headline = "Dry ground at sunset — no puddle reflections, grippy roads."
+        if score >= 60:
+            actions.append({"icon": "🌇", "text": (
+                "No mirror tonight, so the foreground has to earn it: "
+                "shoreline, reeds or your bike against the sky.")})
+    return {"state": state, "reflection": reflection,
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions, "rain_today_mm": total,
+            "wetness_mm": wetness, "last_rain_at": last_rain_at,
+            "hours_since_rain": hours_since,
+            "drying_half_life_h": round(half_life, 1),
+            "method": ("hourly rain/showers since midnight decayed by a "
+                       "drying half-life (shorter when warm/windy); "
+                       "puddles at wetness ≥ 2 mm-equivalent, wet ≥ 0.8, "
+                       "damp ≥ 0.25 — forecast amounts, not a rain gauge")}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -1610,6 +1728,9 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     _fog_frost = fog_frost_watch(h, i, sunset_dt, score)
     _glare = glare_coach(d, lat, sunset_dt, leave, arrive, az, low, mid,
                          high, vis, score, storm_veto=storm["veto"])
+    _temps = h.get("temperature_2m") or []
+    _ground = ground_watch(h, di, i, score, az,
+                           _temps[i] if i < len(_temps) else None, wind)
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -1659,7 +1780,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
-        "glare": _glare,
+        "glare": _glare, "ground": _ground,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -1699,6 +1820,9 @@ def advice(t):
     gl = t.get("glare") or {}
     if gl.get("level") in ("high", "medium"):
         out.append("🕶️ " + gl["headline"])
+    gr = t.get("ground") or {}
+    if gr.get("state") in ("puddles", "wet") and t["score"] >= 40:
+        out.append(gr["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -1737,6 +1861,12 @@ def photo_tips(t):
     if t["rain_probability"] >= 20:
         tips.append(f"Rain chance {t['rain_probability']}%: wipe the lens often and "
                     "look for wet-ground reflections of the sky.")
+    gr = t.get("ground") or {}
+    if gr.get("reflection") in ("high", "medium"):
+        mirror = next((a["text"] for a in gr.get("actions") or []
+                       if a["icon"] == "🪞"), None)
+        if mirror:
+            tips.insert(1, "💧 " + mirror)
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -1810,6 +1940,10 @@ def kit_list(t):
         add("🕶️", "Sunglasses + clear lenses",
             f"{gl['level']} low-sun glare on the ride out; swap to clear "
             "for the dark ride home", gl["level"] == "high")
+    gr = t.get("ground") or {}
+    if gr.get("state") == "puddles":
+        add("🧦", "Spare socks",
+            "puddles likely — one splash and the ride home is miserable")
     if t["score"] >= 75:
         add("📷", "Mini tripod",
             "a strong sky deserves a steady timelapse")
@@ -2320,6 +2454,9 @@ def calendar_feed(result):
                 + ([f"Glare: {d['glare']['headline']}"]
                    if (d.get("glare") or {}).get("level")
                    in ("high", "medium") else [])
+                + ([f"Ground: {d['ground']['headline']}"]
+                   if (d.get("ground") or {}).get("state")
+                   in ("puddles", "wet") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -2555,8 +2692,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -2763,6 +2900,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="glare" id="glare" aria-live="polite"></div>
 <div class="ridehome" id="ridehome" aria-live="polite"></div>
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
+<div class="ground" id="ground" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -3009,7 +3147,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -3044,6 +3182,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${ff.detail}</div>`+
   (ff.actions&&ff.actions.length?`<ul>`+ff.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${ff.method}.</div>`:'';
+ const gr=T.ground;
+ $('ground').innerHTML=gr?`<b>💧 Ground watch — today's rain, tonight's mirror</b>`+
+  `<div style="margin-top:4px">${gr.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${gr.detail}</div>`+
+  (gr.actions&&gr.actions.length?`<ul>`+gr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${gr.method}.</div>`:'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -3311,6 +3455,7 @@ async function copyPlan(btn){
   ...(T.glare&&['high','medium'].includes(T.glare.level)?['🕶️ '+T.glare.headline+' '+T.glare.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
