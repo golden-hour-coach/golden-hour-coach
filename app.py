@@ -2949,6 +2949,226 @@ def planet_watch(sunset_dt, lat, lon, low, mid, high, visibility_km,
                        "judged against the forecast cloud at the "
                        "sunset hour, which may drift by dusk")}
 
+def _radec_altaz(ra_deg, dec_deg, dt, lat, lon):
+    """Altitude/azimuth of a fixed RA/Dec point (LST from GMST)."""
+    dt_utc = dt.astimezone(timezone.utc)
+    days = ((dt_utc - datetime(2000, 1, 1, 12, tzinfo=timezone.utc))
+            .total_seconds() / 86400)
+    lst = (280.46061837 + 360.98564736629 * days + lon) % 360
+    hour = math.radians((lst - ra_deg + 540) % 360 - 180)
+    phi, decr = math.radians(lat), math.radians(dec_deg)
+    alt = math.degrees(math.asin(
+        math.sin(decr) * math.sin(phi)
+        + math.cos(decr) * math.cos(phi) * math.cos(hour)))
+    az = (math.degrees(math.atan2(
+        math.sin(hour),
+        math.cos(hour) * math.sin(phi)
+        - math.tan(decr) * math.cos(phi))) + 180) % 360
+    return alt, az
+
+def dark_sky_watch(h, di, sunset_dt, lat, lon, low, mid, high, vis,
+                   twilight, moon, storm_veto=False):
+    """After true night: is tonight actually dark, and is the Milky
+    Way core up?
+
+    Sunset people stop at the afterglow, but the same forecast can
+    judge the night: astronomical dusk from the twilight timeline
+    (or its honest absence — white nights), forecast cloud and
+    visibility through the first dark hours, moonlight washout from
+    the lunar cycle, and the galactic centre (RA 17h45m, Dec -29
+    degrees) placed by sidereal time and scanned through the night
+    for its highest point. The bright core is seasonal — in northern
+    winter it is a daytime object and the agent says so instead of
+    promising a Milky Way that is not there; only the faint winter
+    band remains. Light pollution is the one thing the forecast
+    cannot see, so the limiting magnitude is labelled an
+    away-from-town estimate with the in-town penalty stated. No
+    extra API call."""
+    astro = next((ph["minutes_from_sunset"] for ph in twilight["phases"]
+                  if ph["key"] == "astronomical_dusk"), None)
+    illum = (moon or {}).get("illumination_pct", 0)
+    # Night cloud/visibility from true night (or sunset+2h when the
+    # sun never gets there) through the next seven forecast hours.
+    anchor = sunset_dt + timedelta(minutes=astro if astro is not None
+                                   else 120)
+    times = h.get("time") or []
+    start_j = di * 24 + sunset_dt.hour + max(
+        0, math.ceil(((astro if astro is not None else 120)) / 60))
+    night = []
+    for j in range(start_j, start_j + 7):
+        if j >= len(times):
+            break
+        layers = []
+        for var in ("cloud_cover_low", "cloud_cover_mid",
+                    "cloud_cover_high"):
+            series = h.get(var) or []
+            layers.append(series[j] if j < len(series)
+                          and series[j] is not None else None)
+        if any(v is None for v in layers):
+            continue
+        combined = 100 * (1 - math.prod(1 - v / 100 for v in layers))
+        vis_series = h.get("visibility") or []
+        night.append({"time": times[j][11:16], "iso": times[j],
+                      "cloud": combined,
+                      "visibility_km": (vis_series[j] / 1000
+                                        if j < len(vis_series)
+                                        and vis_series[j] is not None
+                                        else None)})
+    if night:
+        night_cloud = round(sum(n["cloud"] for n in night) / len(night))
+        clearest = min(night, key=lambda n: n["cloud"])
+        nvis = [n["visibility_km"] for n in night
+                if n["visibility_km"] is not None]
+        night_vis = round(sum(nvis) / len(nvis), 1) if nvis else vis
+        cloud_source = "forecast cloud through the first dark hours"
+    else:  # last forecast day: fall back to the sunset hour, labelled
+        night_cloud = round(100 * (1 - (1 - low / 100)
+                                   * (1 - mid / 100)
+                                   * (1 - high / 100)))
+        clearest = None
+        night_vis = vis
+        cloud_source = "sunset-hour cloud (night hours beyond the forecast)"
+    # Galactic centre scan, every 30 min for nine hours from dark.
+    gc_ra, gc_dec = 266.405, -29.0
+    alt_dark, az_dark = _radec_altaz(gc_ra, gc_dec, anchor, lat, lon)
+    best_alt, best_at, best_az = alt_dark, anchor, az_dark
+    for step in range(1, 19):
+        at = anchor + timedelta(minutes=30 * step)
+        a_now, az_now = _radec_altaz(gc_ra, gc_dec, at, lat, lon)
+        if a_now > best_alt:
+            best_alt, best_at, best_az = a_now, at, az_now
+    core = {"altitude_at_dark_deg": round(alt_dark),
+            "azimuth_at_dark_deg": round(az_dark) % 360,
+            "max_altitude_deg": round(best_alt),
+            "max_time": f"{best_at:%H:%M}",
+            "max_azimuth_deg": round(best_az) % 360,
+            "max_compass": COMPASS8[round(best_az / 45) % 8],
+            "status": ("up" if best_alt >= 15 else
+                       "low" if best_alt >= 5 else "absent")}
+    parts = {
+        "darkness": 25 if astro is not None else 0,
+        "clear_sky": round(35 * (1 - night_cloud / 100)),
+        "moonlight": round(20 * (1 - illum / 100)),
+        "visibility": round(10 * min(1.0, (night_vis or 0) / 20)),
+        "milky_way_core": round(10 * max(0.0, min(1.0, best_alt / 40))),
+    }
+    # Cloud gates everything: a dark, moonless night under a sealed
+    # sky is not 60/100, so the raw parts are discounted by cover.
+    score = round(sum(parts.values()) * (1 - 0.55 * night_cloud / 100))
+    lim_mag = round(max(2.5, min(6.5,
+        6.5 - 1.8 * night_cloud / 100 - 1.6 * illum / 100
+        - max(0.0, 12 - (night_vis or 0)) / 12)), 1)
+    if astro is None:
+        level = "no_true_night"
+    elif score >= 65 and night_cloud <= 40 and illum <= 70:
+        level = "promising"
+    elif score >= 45 and night_cloud <= 65:
+        level = "possible"
+    elif score >= 30:
+        level = "watch"
+    else:
+        level = "unlikely"
+    dark_label = f"{anchor:%H:%M}" if astro is not None else None
+    if clearest and astro is not None:
+        clearest_dt = datetime.fromisoformat(
+            clearest["iso"]).replace(tzinfo=anchor.tzinfo)
+        win_start = max(clearest_dt, anchor)
+        best_window = (f"{win_start:%H:%M}–"
+                       f"{win_start + timedelta(hours=2):%H:%M}")
+    elif astro is not None:
+        best_window = f"{dark_label}–{anchor + timedelta(hours=2):%H:%M}"
+    else:
+        best_window = None
+    if storm_veto and level in ("promising", "possible"):
+        headline = (f"🔭 The night itself scores {score}/100 for "
+                    "stars, but the thunderstorm veto wins — "
+                    "stargazing from indoors only.")
+    elif level == "no_true_night":
+        headline = ("🔭 No true night tonight: the sun never sinks "
+                    "18° below the horizon here, so twilight lingers "
+                    "and only the brightest stars and planets show. "
+                    "Save the Milky Way for a darker season.")
+    elif level == "promising" and core["status"] == "up":
+        headline = (f"🔭 A real dark-sky night ({score}/100): true "
+                    f"night from {dark_label}, and the Milky Way "
+                    f"core peaks ≈{core['max_altitude_deg']}° up "
+                    f"facing {core['max_azimuth_deg']}° "
+                    f"{core['max_compass']} at {core['max_time']}. "
+                    f"Best window {best_window} — stay out for it.")
+    elif level == "promising":
+        headline = (f"🔭 A real dark-sky night ({score}/100): true "
+                    f"night from {dark_label} with a {illum}% moon. "
+                    "The bright Milky Way core is out of season "
+                    "tonight, but the star fields are worth the "
+                    f"stay — best window {best_window}.")
+    elif level == "possible":
+        headline = (f"🔭 Stargazing is possible tonight "
+                    f"({score}/100): true night from {dark_label}, "
+                    f"night cloud ≈{night_cloud}%, moon {illum}% lit"
+                    + (f", Milky Way core up to "
+                       f"≈{core['max_altitude_deg']}° facing "
+                       f"{core['max_azimuth_deg']}° "
+                       f"{core['max_compass']} at {core['max_time']}"
+                       if core["status"] != "absent" else
+                       ", Milky Way core out of season")
+                    + f". Clearest stretch ≈{best_window}.")
+    elif level == "watch":
+        headline = (f"🔭 Marginal stars tonight ({score}/100): "
+                    f"night cloud ≈{night_cloud}% and a {illum}% "
+                    "moon fight the dark — bright constellations "
+                    "and planets, not faint fuzzies.")
+    else:
+        headline = (f"🔭 Not a stargazing night ({score}/100): "
+                    f"night cloud ≈{night_cloud}%, moon {illum}% "
+                    "lit — the sky keeps its stars to itself.")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        actions.append({"icon": "👀", "text": (
+            "Give your eyes 20–30 minutes without a bright screen "
+            "before judging the sky — dark adaptation is most of "
+            "the telescope you own.")})
+        if core["status"] != "absent":
+            fists = max(1, round(core["max_altitude_deg"] / 10))
+            actions.append({"icon": "🌌", "text": (
+                f"Face {core['max_azimuth_deg']}° "
+                f"{core['max_compass']} around {core['max_time']} "
+                f"and stack about {fists} fist"
+                f"{'s' if fists > 1 else ''} above the horizon: "
+                "the bright core sits there, brightest low and "
+                "fading as it climbs.")})
+        else:
+            actions.append({"icon": "✨", "text": (
+                "No bright core tonight — hunt the faint winter "
+                "band overhead and the bright constellations "
+                "instead, and save the core for its season.")})
+        actions.append({"icon": "🔴", "text": (
+            "Red torch or a dimmed red screen only; one white "
+            "phone blast costs you the adaptation you just earned.")})
+    detail = (f"Why: {'true night from ' + dark_label if dark_label else 'no astronomical dusk'}, "
+              f"{cloud_source} ≈{night_cloud}%, moon {illum}% lit, "
+              f"night visibility ≈{night_vis:.0f} km. Away from town "
+              f"lights expect stars to about magnitude {lim_mag}; "
+              f"in town nearer {max(2.0, round(lim_mag - 2, 1))} — "
+              "light pollution is the one thing the forecast "
+              "cannot see.")
+    return {"level": level, "score": score, "score_parts": parts,
+            "true_night_at": dark_label, "best_window": best_window,
+            "night_cloud_pct": night_cloud,
+            "night_visibility_km": night_vis,
+            "moon_illumination_pct": illum,
+            "limiting_magnitude": lim_mag, "milky_way": core,
+            "headline": headline, "detail": detail,
+            "actions": actions,
+            "method": ("astronomical dusk from solar geometry, "
+                       "forecast cloud/visibility through the first "
+                       "dark hours, moonlight from the lunar cycle, "
+                       "and the galactic centre (RA 17h45m, Dec "
+                       "-29°) placed by sidereal time and scanned "
+                       "through the night; limiting magnitude is an "
+                       "away-from-town estimate — your local light "
+                       "pollution is not in any forecast")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -3130,6 +3350,19 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         at = next((k for k, s_ in enumerate(plan)
                    if s_["time"] > step["time"]), len(plan))
         plan.insert(at, step)
+    _dark = dark_sky_watch(h, di, sunset_dt, lat, lon, low, mid, high,
+                           vis, twilight, _moon,
+                           storm_veto=storm["veto"])
+    if _dark["level"] == "promising" and score >= 40 \
+            and not storm["veto"] and _dark["true_night_at"] \
+            and _dark["true_night_at"] > sunset[11:16]:
+        step = {"time": _dark["true_night_at"], "icon": "🔭",
+                "text": (f"True night — dark-sky score "
+                         f"{_dark['score']}/100, best window "
+                         f"{_dark['best_window']}")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -3182,6 +3415,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
+        "dark_sky": _dark,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -3281,6 +3515,9 @@ def briefing(t):
             risk = (f" And after true night, face {_au['look_degrees']} "
                     f"degrees {_au['look_compass']} — aurora is "
                     f"{_au['level']} tonight.")
+        elif (t.get("dark_sky") or {}).get("level") == "promising":
+            risk = (" And it is a real dark-sky night after true "
+                    "night — stay out for the stars.")
     if not risk and not storm.get("veto") and score < 40 \
             and rainbow.get("chance_pct", 0) >= 25:
         risk = (f" One exception: a {rainbow['chance_pct']} percent "
@@ -3368,6 +3605,10 @@ def advice(t):
     if pl.get("level") in ("promising", "possible") \
             and not storm.get("veto"):
         out.append(pl["headline"])
+    dk = t.get("dark_sky") or {}
+    if dk.get("level") in ("promising", "possible") \
+            and not storm.get("veto"):
+        out.append(dk["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -3463,6 +3704,19 @@ def photo_tips(t):
                        "tripod, widest aperture, ISO 800, 2–5 s with a "
                        "dark foreground silhouette; longer trails the "
                        "stars.")
+    dk = t.get("dark_sky") or {}
+    if dk.get("level") == "promising" \
+            and not (t.get("storm") or {}).get("veto"):
+        _mw = dk.get("milky_way") or {}
+        tips.insert(1, f"🔭 Dark-sky shot: tripod, widest aperture, "
+                       f"ISO 1600–3200, 10–20 s"
+                       + (f" facing {_mw.get('max_azimuth_deg', '?')}° "
+                          f"{_mw.get('max_compass', '')} around "
+                          f"{_mw.get('max_time', '')} for the Milky "
+                          "Way core" if _mw.get("status") != "absent"
+                          else " for the star fields")
+                       + " — longer trails the stars; focus on a "
+                       "bright star at 10x zoom first.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -4084,6 +4338,9 @@ def calendar_feed(result):
                 + ([f"Planets: {d['planets']['headline']}"]
                    if (d.get("planets") or {}).get("level")
                    in ("promising", "possible") else [])
+                + ([f"Dark sky: {d['dark_sky']['headline']}"]
+                   if (d.get("dark_sky") or {}).get("level")
+                   in ("promising", "possible") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -4319,8 +4576,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc,.planets{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul,.planets ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -4539,6 +4796,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="optical" id="optical" aria-live="polite"></div>
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="planets" id="planets" aria-live="polite"></div>
+<div class="darksky" id="darksky" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -4791,7 +5049,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -4877,6 +5135,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${pl.detail}</div>`+
   (pl.actions&&pl.actions.length?`<ul>`+pl.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${pl.method}.</div>`:''; 
+ const dk=T.dark_sky;
+ $('darksky').innerHTML=dk?`<b>🔭 Dark-sky coach — after true night</b>`+
+  `<div style="margin-top:4px">${dk.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${dk.detail}</div>`+
+  (dk.actions&&dk.actions.length?`<ul>`+dk.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${dk.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -5165,6 +5429,7 @@ async function copyPlan(btn){
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.dark_sky&&['promising','possible'].includes(T.dark_sky.level)?['🔭 '+T.dark_sky.headline+' '+T.dark_sky.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
