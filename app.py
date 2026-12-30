@@ -242,6 +242,206 @@ def moon_tonight(sunset_dt, lat, low, mid, visibility_km, twilight):
             "verdict": verdict,
             "note": "Computed from the 29.53-day lunar cycle; no extra API call."}
 
+# name, peak (month, day), active days before/after peak, ZHR, radiant,
+# favoured hemisphere, activity width (sigma, days), character note.
+# Peak dates drift by a day or so year to year — labelled approximate.
+METEOR_SHOWERS = [
+    ("Quadrantids", (1, 3), 6, 9, 110, "Boötes", "N", 1.2,
+     "a sharp peak only hours wide — timing is everything"),
+    ("Lyrids", (4, 22), 8, 8, 18, "Lyra", "N", 3.0,
+     "modest but reliable, with occasional bright fireballs"),
+    ("Eta Aquariids", (5, 6), 17, 22, 50, "Aquarius", "S", 5.0,
+     "fast meteors from Halley's comet, best before dawn"),
+    ("Delta Aquariids", (7, 30), 18, 24, 25, "Aquarius", "S", 6.0,
+     "a steady southern stream through late July"),
+    ("Perseids", (8, 12), 26, 12, 100, "Perseus", "N", 4.0,
+     "the summer classic — bright, frequent, forgiving"),
+    ("Draconids", (10, 8), 2, 2, 10, "Draco", "N", 1.0,
+     "usually quiet, occasionally erupts; best in the evening"),
+    ("Orionids", (10, 21), 19, 17, 20, "Orion", "both", 5.0,
+     "Halley's other gift — fast and fine"),
+    ("Leonids", (11, 17), 11, 13, 15, "Leo", "both", 3.0,
+     "quiet most years, storms in living memory"),
+    ("Geminids", (12, 14), 10, 6, 150, "Gemini", "both", 2.5,
+     "the year's richest shower, and it starts in the evening"),
+    ("Ursids", (12, 22), 5, 4, 10, "Ursa Minor", "N", 2.0,
+     "a small solstice shower for patient northern watchers"),
+]
+
+def meteor_watch(h, di, d, lat, twilight, moon, storm_veto=False):
+    """After the afterglow: is tonight worth staying out for meteors?
+
+    The sunset plan ends at true night, but some nights the sky keeps
+    going. The agent keeps the major-shower calendar, works out where
+    tonight sits against the nearest peak (activity falls off with a
+    per-shower width — the Quadrantids peak is hours wide, the
+    Perseids forgive a week), then discounts the textbook ZHR by what
+    actually decides what you see: forecast cloud through the night
+    hours (22:00–04:00, layers combined), moonlight washout from the
+    lunar cycle, whether this hemisphere gets the radiant, and night
+    visibility. The result is an honest visible-per-hour estimate, not
+    the brochure number. A storm veto still wins: no meteor is worth
+    lightning. No extra API call — the night hours are already in the
+    7-day forecast."""
+    candidates = []
+    for name, (pm, pd), before, after, zhr, radiant, hemi, sigma, note \
+            in METEOR_SHOWERS:
+        for year in (d.year - 1, d.year, d.year + 1):
+            try:
+                peak = date(year, pm, pd)
+            except ValueError:
+                continue
+            delta = (peak - d).days  # >0 peak ahead, <0 peak passed
+            candidates.append({
+                "name": name, "peak": peak, "delta": delta,
+                "before": before, "after": after, "zhr": zhr,
+                "radiant": radiant, "hemi": hemi, "sigma": sigma,
+                "note": note, "active": -after <= delta <= before})
+    active = [c for c in candidates if c["active"]]
+    # Tonight's shower: the active one nearest its peak; otherwise the
+    # next peak on the calendar, so a quiet night still gets a date.
+    chosen = (min(active, key=lambda c: abs(c["delta"])) if active else
+              min((c for c in candidates if c["delta"] > 0),
+                  key=lambda c: c["delta"]))
+    # Night cloud: 22:00 today → 04:00 tomorrow from the same forecast.
+    times = h.get("time") or []
+    night = []
+    for j in range(di * 24 + 22, di * 24 + 29):
+        if j >= len(times):
+            break
+        layers = []
+        for var in ("cloud_cover_low", "cloud_cover_mid",
+                    "cloud_cover_high"):
+            series = h.get(var) or []
+            layers.append(series[j] if j < len(series)
+                          and series[j] is not None else None)
+        if any(v is None for v in layers):
+            continue
+        combined = 100 * (1 - math.prod(1 - v / 100 for v in layers))
+        vis_series = h.get("visibility") or []
+        night.append({"time": times[j][11:16], "cloud": combined,
+                      "visibility_km": (vis_series[j] / 1000
+                                        if j < len(vis_series)
+                                        and vis_series[j] is not None
+                                        else None)})
+    night_cloud = (round(sum(n["cloud"] for n in night) / len(night))
+                   if night else None)
+    clearest = min(night, key=lambda n: n["cloud"]) if night else None
+    night_vis = [n["visibility_km"] for n in night
+                 if n["visibility_km"] is not None]
+    night_vis_km = (round(sum(night_vis) / len(night_vis), 1)
+                    if night_vis else None)
+    illum = moon["illumination_pct"]
+    if chosen["hemi"] == "N":
+        radiant_factor = 1.0 if lat >= 10 else 0.65 if lat >= -10 else 0.35
+    elif chosen["hemi"] == "S":
+        radiant_factor = 1.0 if lat <= 10 else 0.6 if lat <= 35 else 0.4
+    else:
+        radiant_factor = 0.9
+    activity = math.exp(-0.5 * (chosen["delta"] / chosen["sigma"]) ** 2)
+    cloud_factor = ((1 - night_cloud / 100) ** 1.2
+                    if night_cloud is not None else 0.6)
+    moon_factor = 1 - 0.75 * illum / 100
+    vis_factor = (max(0.4, min(1.0, night_vis_km / 20 + 0.3))
+                  if night_vis_km is not None else 0.8)
+    # 0.55: ZHR assumes a perfect dark sky with the radiant overhead;
+    # a real observer under real skies sees roughly half of it.
+    per_hour = (0.55 * chosen["zhr"] * activity * radiant_factor
+                * cloud_factor * moon_factor * vis_factor) \
+        if chosen["active"] else 0
+    per_hour = round(per_hour)
+    astro = next((p["time"] for p in twilight["phases"]
+                  if p["key"] == "astronomical_dusk"), None)
+    if not chosen["active"]:
+        level = "upcoming" if chosen["delta"] <= 10 else "quiet"
+    elif per_hour >= 20:
+        level = "promising"
+    elif per_hour >= 6:
+        level = "possible"
+    else:
+        level = "poor"
+    peak_label = chosen["peak"].strftime("%b %-d")
+    when = ("tonight" if chosen["delta"] == 0 else
+            "tomorrow night" if chosen["delta"] == 1 else
+            f"in {chosen['delta']} days" if chosen["delta"] > 1 else
+            "last night" if chosen["delta"] == -1 else
+            f"{-chosen['delta']} days ago")
+    facts = (f"{chosen['name']} peak ≈ {peak_label} ({when}), textbook "
+             f"ZHR {chosen['zhr']}/h from {chosen['radiant']}; night "
+             f"cloud ≈ {night_cloud}% (22:00–04:00)"
+             if night_cloud is not None else
+             f"{chosen['name']} peak ≈ {peak_label} ({when}), textbook "
+             f"ZHR {chosen['zhr']}/h from {chosen['radiant']}; night "
+             f"cloud unavailable")
+    facts += (f", moon {illum}% lit"
+              + (f", night visibility ≈ {night_vis_km:g} km"
+                 if night_vis_km is not None else "")
+              + (f", clearest around {clearest['time']} "
+                 f"({round(clearest['cloud'])}% cloud)"
+                 if clearest and night_cloud is not None
+                 and clearest["cloud"] < night_cloud - 15 else ""))
+    actions = []
+    if storm_veto and chosen["active"]:
+        headline = (f"☄️ {chosen['name']} are active, but the thunderstorm "
+                    f"veto wins — meteors from indoors only, if at all.")
+    elif level == "promising":
+        headline = (f"☄️ Stay out after true night: {chosen['name']} could "
+                    f"give ≈ {per_hour} visible meteors an hour tonight.")
+    elif level == "possible":
+        headline = (f"☄️ Worth a look after dark: {chosen['name']} at "
+                    f"≈ {per_hour} visible meteors an hour if the night "
+                    f"cloud behaves.")
+    elif level == "poor" and chosen["delta"] >= 2:
+        headline = (f"☄️ {chosen['name']} are building toward the "
+                    f"{peak_label} peak — tonight only ≈ {per_hour}/h, "
+                    f"save the late night for the peak.")
+    elif level == "poor" and chosen["delta"] <= -2:
+        headline = (f"☄️ {chosen['name']} are fading after the "
+                    f"{peak_label} peak — ≈ {per_hour}/h tonight.")
+    elif level == "poor":
+        headline = (f"☄️ {chosen['name']} are active but tonight only "
+                    f"promises ≈ {per_hour}/h — moon or cloud is eating "
+                    f"the show.")
+    elif level == "upcoming":
+        headline = (f"☄️ No shower tonight, but the {chosen['name']} peak "
+                    f"(≈ {peak_label}, {when}) — {chosen['note']}.")
+    else:
+        headline = (f"☄️ Meteor-quiet tonight; next up is the "
+                    f"{chosen['name']} peak ≈ {peak_label}.")
+    if level in ("promising", "possible") and not storm_veto:
+        actions = [
+            {"icon": "🌌", "text": (
+                f"Start after true night"
+                + (f" ({astro})" if astro else "")
+                + f"; the radiant in {chosen['radiant']} climbs through "
+                  f"the night, so the hours before dawn are usually "
+                  f"richest — recline, don't crane.")},
+            {"icon": "🔴", "text": (
+                "Give your eyes 20 minutes of darkness, use a red torch "
+                "if you need light, and look ~45° away from the radiant "
+                "— meteors streak longest there.")},
+            {"icon": "🧣", "text": (
+                "Standing still after midnight is colder than the ride "
+                "home: blanket or the warmest layer you own, hot drink "
+                "if you can.")}]
+    return {"level": level, "shower": chosen["name"],
+            "peak_date": chosen["peak"].isoformat(),
+            "days_to_peak": chosen["delta"], "active": chosen["active"],
+            "zhr": chosen["zhr"], "radiant": chosen["radiant"],
+            "note": chosen["note"],
+            "estimated_per_hour": per_hour if chosen["active"] else None,
+            "night_cloud_pct": night_cloud,
+            "night_visibility_km": night_vis_km,
+            "moon_illumination_pct": illum,
+            "true_night_at": astro,
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions,
+            "method": ("shower calendar × activity falloff from the peak, "
+                       "discounted by forecast night cloud (22:00–04:00, "
+                       "layers combined), moonlight washout, hemisphere "
+                       "radiant access and night visibility; peak dates "
+                       "are approximate and drift a day year to year")}
+
 def _mix_rgb(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * max(0.0, min(1.0, t))) for i in range(3))
 
@@ -1731,6 +1931,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     _temps = h.get("temperature_2m") or []
     _ground = ground_watch(h, di, i, score, az,
                            _temps[i] if i < len(_temps) else None, wind)
+    _meteor = meteor_watch(h, di, d, lat, twilight, _moon,
+                           storm_veto=storm["veto"])
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -1780,7 +1982,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
-        "glare": _glare, "ground": _ground,
+        "glare": _glare, "ground": _ground, "meteor": _meteor,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -1823,6 +2025,9 @@ def advice(t):
     gr = t.get("ground") or {}
     if gr.get("state") in ("puddles", "wet") and t["score"] >= 40:
         out.append(gr["headline"])
+    me = t.get("meteor") or {}
+    if me.get("level") in ("promising", "possible") and not storm.get("veto"):
+        out.append(me["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -1867,6 +2072,12 @@ def photo_tips(t):
                        if a["icon"] == "🪞"), None)
         if mirror:
             tips.insert(1, "💧 " + mirror)
+    me = t.get("meteor") or {}
+    if me.get("level") == "promising":
+        tips.insert(1, f"☄️ Meteor shot: tripod, widest lens, 15–25 s "
+                       f"exposures back to back after true night — "
+                       f"{me['shower']} at ≈ {me['estimated_per_hour']}/h "
+                       f"rewards patience, not single frames.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -1940,6 +2151,11 @@ def kit_list(t):
         add("🕶️", "Sunglasses + clear lenses",
             f"{gl['level']} low-sun glare on the ride out; swap to clear "
             "for the dark ride home", gl["level"] == "high")
+    me = t.get("meteor") or {}
+    if me.get("level") == "promising":
+        add("🔴", "Blanket + red torch",
+            f"{me['shower']} after true night — warm and dark-adapted "
+            f"beats bright and cold")
     gr = t.get("ground") or {}
     if gr.get("state") == "puddles":
         add("🧦", "Spare socks",
@@ -2692,8 +2908,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -2901,6 +3117,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="ridehome" id="ridehome" aria-live="polite"></div>
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <div class="ground" id="ground" aria-live="polite"></div>
+<div class="meteor" id="meteor" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -3147,7 +3364,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -3188,6 +3405,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${gr.detail}</div>`+
   (gr.actions&&gr.actions.length?`<ul>`+gr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${gr.method}.</div>`:'';
+ const me=T.meteor;
+ $('meteor').innerHTML=me?`<b>☄️ Meteor watch — after the afterglow</b>`+
+  `<div style="margin-top:4px">${me.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${me.detail}</div>`+
+  (me.actions&&me.actions.length?`<ul>`+me.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${me.method}.</div>`:'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -3456,6 +3679,7 @@ async function copyPlan(btn){
   ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
