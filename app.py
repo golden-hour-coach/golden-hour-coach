@@ -1197,6 +1197,45 @@ def forecast_evolution(today, now=None):
             "delta": delta, "spread": spread, "decision_flips": flips,
             "summary": summary}
 
+def self_audit():
+    """The agent grades its own homework: for every past day that has both
+    a 12:30 journal score and a pre-sunset re-check score, how far did the
+    noon call move, and did the GO/MAYBE/SKIP decision survive? This is
+    the honest error bar on today's noon score, learned from the agent's
+    own journal — no extra API call, home location only."""
+    noon, recheck = {}, {}
+    for r in _journal_rows():
+        if not isinstance(r.get("date"), str) or not isinstance(
+                r.get("score"), (int, float)):
+            continue
+        if r.get("saved_by") == "daily-agent":
+            noon.setdefault(r["date"], round(r["score"]))
+        elif r.get("saved_by") == "pre-sunset-recheck":
+            recheck[r["date"]] = round(r["score"])  # last re-check wins
+    pairs = [(d, noon[d], recheck[d]) for d in sorted(noon) if d in recheck]
+    if not pairs:
+        return {"pairs": 0, "mean_move": None, "max_move": None,
+                "bias": None, "call_held": 0,
+                "summary": ("No noon \u2192 re-check pairs in my journal yet, "
+                            "so I can't grade my own noon calls \u2014 the "
+                            "first pair lands after today's re-check.")}
+    moves = [abs(b - a) for _, a, b in pairs]
+    bias = round(sum(b - a for _, a, b in pairs) / len(pairs))
+    held = sum(1 for _, a, b in pairs if _decision(a) == _decision(b))
+    mean_move = round(sum(moves) / len(moves))
+    lean = ("my noon score tends to run optimistic" if bias <= -3 else
+            "my noon score tends to run pessimistic" if bias >= 3 else
+            "no consistent optimistic/pessimistic lean")
+    summary = (f"Across {len(pairs)} day{'s' if len(pairs) != 1 else ''} "
+               f"with both checkpoints, my 12:30 score moved \u00b1{mean_move} "
+               f"points by the pre-sunset re-check (worst \u00b1{max(moves)}), "
+               f"and the GO/MAYBE/SKIP call held {held}/{len(pairs)} "
+               f"times \u2014 {lean}. Treat today's noon score with that "
+               f"error bar.")
+    return {"pairs": len(pairs), "mean_move": mean_move,
+            "max_move": max(moves), "bias": bias, "call_held": held,
+            "summary": summary}
+
 def dawn_patrol(days):
     """Tonight vs tomorrow morning, one agent decision: chase the sunset,
     set an alarm for sunrise, do both, or sleep through both. Tomorrow's
@@ -1322,6 +1361,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
             "forecast_evolution": forecast_evolution(today) if home else None,
+            "self_audit": self_audit() if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
             "calendar_feed": {
                 "path": "/feed.ics", "threshold": 60,
@@ -1741,7 +1781,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <div style="flex:1;min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
  <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
  <div class="muted" id="memory" style="margin-top:6px"></div>
- <div class="evolution" id="evolution" style="display:none"></div></div>
+ <div class="evolution" id="evolution" style="display:none"></div>
+ <div class="muted" id="selfaudit" style="margin-top:8px"></div></div>
 </div>
 
 <div class="card hero">
@@ -1881,7 +1922,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null,BUDGET=null;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null,BUDGET=null,AUDIT=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -2083,6 +2124,8 @@ async function load(){
    $('calldetail').textContent=c.detail;}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
+  AUDIT=j.self_audit||null;
+  $('selfaudit').textContent=AUDIT?'🪞 Self-audit: '+AUDIT.summary:'';
   WEEKPLAN=j.week_plan||null; renderWeekPlan(WEEKPLAN);
   DAWN=j.dawn_patrol||null;
   if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;
@@ -2293,6 +2336,7 @@ async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
+  ...(SEL===0&&AUDIT&&AUDIT.pairs?['🪞 Self-audit: '+AUDIT.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
