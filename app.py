@@ -121,6 +121,31 @@ def _fetch_once(lat, lon, tz_name):
                for i, t in enumerate(a["hourly"]["time"])}
     except Exception:
         pass
+    # Second opinion: two independent weather models (DWD ICON, NOAA GFS)
+    # re-score the same sunset from their own cloud layers, so a GO call
+    # is never one model's fluke. Optional by design — if this fetch
+    # fails, the main forecast still stands and the page says so.
+    try:
+        q3 = urllib.parse.urlencode({
+            "latitude": lat, "longitude": lon, "timezone": tz_name,
+            "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high",
+            "forecast_days": 7, "models": "icon_seamless,gfs_seamless"})
+        m = _get(f"https://api.open-meteo.com/v1/forecast?{q3}")
+        mh = m.get("hourly") or {}
+        models = {}
+        for model, label in (("icon_seamless", "ICON"), ("gfs_seamless", "GFS")):
+            series = {}
+            for var in ("cloud_cover_low", "cloud_cover_mid",
+                        "cloud_cover_high"):
+                # Multi-model responses suffix each variable with the
+                # model name; tolerate an unsuffixed series too.
+                series[var] = mh.get(f"{var}_{model}") or mh.get(var)
+            if all(series.values()) and mh.get("time"):
+                models[label] = {"time": mh["time"], **series}
+        if models:
+            w["_models"] = models
+    except Exception:
+        pass
     return (w, aqi)
 
 def sunset_azimuth(d, lat=LAT):
@@ -513,6 +538,66 @@ def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time):
                      "mid/high cloud, rain and visibility at the current "
                      "forecast; the re-check re-scores everything.")}
 
+def model_check(w, sunset_hour_iso, score, rain, vis, low_before,
+                recheck_time):
+    """Cross-examine tonight's call with two independent weather models.
+
+    ICON (DWD) and GFS (NOAA) each re-score the sunset hour from their
+    own cloud layers through the exact same formula (rain and visibility
+    held at the main forecast, so only the clouds disagree). Agreement
+    means the GO/MAYBE/SKIP call is not one model's fluke; a split means
+    tonight is genuinely unsettled and the pre-sunset re-check is the
+    one that counts."""
+    rows = []
+    for label, series in (w.get("_models") or {}).items():
+        try:
+            j = series["time"].index(sunset_hour_iso)
+            low = series["cloud_cover_low"][j]
+            mid = series["cloud_cover_mid"][j]
+            high = series["cloud_cover_high"][j]
+            if low is None or mid is None or high is None:
+                continue
+            before = series["cloud_cover_low"][max(0, j - 2)]
+            s = _score_total(
+                _score_parts(max(mid, high), low, rain, vis,
+                             low_before if before is None else before),
+                low, rain)
+            rows.append({"model": label, "score": s,
+                         "decision": _decision(s),
+                         "low": low, "mid_high": max(mid, high)})
+        except Exception:
+            continue
+    if not rows:
+        return {"available": False, "models": [], "agreement": None,
+                "headline": ("Second-opinion models are unavailable right "
+                             "now — this call rests on the main forecast "
+                             "alone."),
+                "note": "ICON/GFS cross-check could not be loaded."}
+    scores = [score] + [r["score"] for r in rows]
+    spread = max(scores) - min(scores)
+    same_call = all(r["decision"] == _decision(score) for r in rows)
+    detail = ", ".join(f"{r['model']} {r['score']}" for r in rows)
+    if same_call and spread <= 12:
+        agreement = "strong"
+        headline = (f"Independent models agree ({detail} vs main {score}) "
+                    f"— the {_decision(score)} call is not a one-model "
+                    "fluke.")
+    elif same_call:
+        agreement = "broad"
+        headline = (f"Models land on the same {_decision(score)} call "
+                    f"({detail} vs main {score}) but spread {spread} "
+                    "points — direction agreed, exact score less certain.")
+    else:
+        agreement = "split"
+        headline = (f"Models disagree ({detail} vs main {score}) — "
+                    "tonight is genuinely unsettled, so the "
+                    f"{recheck_time} re-check matters more than usual.")
+    return {"available": True, "models": rows, "agreement": agreement,
+            "spread": spread, "main_score": score, "headline": headline,
+            "note": ("ICON (DWD) and GFS (NOAA) re-scored from their own "
+                     "cloud layers with the same formula; rain and "
+                     "visibility held at the main forecast.")}
+
 def peak_glow(h, i, sunset_dt, score):
     """The minute the colour should be strongest — not just "sunset".
 
@@ -754,6 +839,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "what_if": what_if(score, mh, low, rain, vis, low_before),
         "decision_trigger": decision_trigger(score, mh, low, rain, vis,
                                              low_before, f"{recheck:%H:%M}"),
+        "model_check": model_check(w, f"{day}T{hour:02d}:00", score, rain,
+                                   vis, low_before, f"{recheck:%H:%M}"),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
@@ -1739,6 +1826,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
 <div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div>
 <div class="trigger" id="trigger" aria-live="polite"></div>
+<div class="whatif" id="modelcheck" aria-live="polite"></div>
 <div class="whatif"><b>🔀 What would change my mind</b>
 <div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
@@ -1936,6 +2024,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `${s.flips?' — flips the call':''}</span></li>`).join('');
  const dt=T.decision_trigger;
  $('trigger').innerHTML=dt?`<b>⏰ Recheck trigger — ${dt.recheck_at}</b><div class="muted" style="margin-top:4px">${dt.headline}</div>`:'';
+ const mc=T.model_check;
+ $('modelcheck').innerHTML=mc?`<b>🧪 Second opinion — independent models</b>`+
+  `<div class="muted" style="margin-top:4px">${mc.headline}</div>`+
+  (mc.models||[]).map(m=>`<div class="cityrow"><span class="cityname">${m.model}</span>`+
+   `<span class="bar"><i style="width:${m.score}%"></i></span>`+
+   `<span class="citymeta"><b>${m.score}</b>/100 · ${m.decision} · low ${m.low}% · canvas ${m.mid_high}%</span></div>`).join('')+
+  `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
@@ -2202,6 +2297,7 @@ async function copyPlan(btn){
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
+  ...(T.model_check&&T.model_check.available?['🧪 Second opinion: '+T.model_check.headline]:[]),
   ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
