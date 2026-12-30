@@ -1989,6 +1989,82 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
 
+def briefing(t):
+    """The whole evening in one spoken breath (~25 seconds).
+
+    Every module on the page earns its place, but nobody reads twelve
+    cards with their shoes on. The agent compresses its own call into
+    the sentences it would say out loud: decision, when to leave and
+    where, the minute that matters, the one risk worth naming, and
+    the phrase for the ride. Built only from fields the day already
+    computed — no extra API call — and honest on a stay-home evening
+    (it says stay home, it does not sell the trip)."""
+    score = t["score"]
+    storm = t.get("storm") or {}
+    decision = ("SKIP" if storm.get("veto") else
+                "GO" if score >= 60 else "MAYBE" if score >= 40 else "SKIP")
+    if storm.get("veto"):
+        lead = (f"Tonight is a SKIP, whatever the sky scores — "
+                f"thunderstorms are forecast around sunset at "
+                f"{t['sunset']}, and lightning outranks colour.")
+    elif score >= 60:
+        lead = (f"Tonight is a GO: {score} out of 100, {t['verdict']}. "
+                f"Leave by {t['leave_by']} for {t['spot']['name']}, and "
+                f"face {t['compass_degrees']} degrees {t['compass']} "
+                f"for the {t['sunset']} sunset.")
+    elif score >= 40:
+        lead = (f"Tonight is a maybe: {score} out of 100, "
+                f"{t['verdict']}. If you are passing {t['spot']['name']} "
+                f"around {t['sunset']}, face {t['compass_degrees']} "
+                f"degrees {t['compass']} — but do not make a special trip.")
+    else:
+        lead = (f"Tonight is a SKIP: {score} out of 100. Save the ride; "
+                f"a window glance toward {t['compass_degrees']} degrees "
+                f"{t['compass']} at {t['sunset']} is all this sky earns.")
+    peak = t.get("peak_glow") or {}
+    middle = ""
+    if score >= 40 and not storm.get("veto") and peak.get("peak_time"):
+        middle = (f" The colour peaks at {peak['peak_time']}, so be "
+                  f"framed before then and do not leave early.")
+    risk = ""
+    glare = t.get("glare") or {}
+    fog = t.get("fog_frost") or {}
+    ground = t.get("ground") or {}
+    rainbow = t.get("rainbow") or {}
+    meteor = t.get("meteor") or {}
+    if not storm.get("veto") and score >= 40:
+        if glare.get("level") == "high":
+            risk = (" One warning: you will ride into a low sun — "
+                    "sunglasses on, front light early.")
+        elif fog.get("level") == "high":
+            risk = (" One warning: fog or frost may form after dark — "
+                    "lights on and brake early on the way home.")
+        elif ground.get("state") == "puddles":
+            risk = (" Bonus: today's rain left puddles — shoot the "
+                    "reflection with your phone just above the water.")
+        elif rainbow.get("chance_pct", 0) >= 25:
+            risk = (f" And turn around once: a {rainbow['chance_pct']} "
+                    f"percent rainbow chance facing "
+                    f"{rainbow['look_degrees']} degrees "
+                    f"{rainbow['look_compass']}.")
+        elif meteor.get("level") in ("promising", "possible"):
+            risk = (" Stay out after the afterglow if you can — "
+                    "meteors are on tonight.")
+    if not risk and not storm.get("veto") and score < 40 \
+            and rainbow.get("chance_pct", 0) >= 25:
+        risk = (f" One exception: a {rainbow['chance_pct']} percent "
+                f"rainbow chance facing {rainbow['look_degrees']} "
+                f"degrees {rainbow['look_compass']} — worth stepping "
+                f"outside for.")
+    phrase = (t.get("phrase") or {}).get("en", "")
+    tail = f" Your phrase for the ride: “{phrase}”" if phrase else ""
+    text = lead + middle + risk + tail
+    words = len(text.split())
+    return {"decision": decision, "text": text,
+            "seconds_est": max(8, round(words / 2.6)),
+            "headline": (f"{decision} — the agent's call in "
+                         f"~{max(8, round(words / 2.6))} seconds")}
+
 def advice(t):
     out = []
     storm = t.get("storm") or {}
@@ -2568,6 +2644,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
         d["advice"] = advice(d)
         d["photo_tips"] = photo_tips(d)
         d["kit"] = kit_list(d)
+        d["briefing"] = briefing(d)
     best = max(days, key=lambda d: d["score"])
     # Complete today's Plan C with what only the week view knows:
     # tomorrow's dawn score and the week's best evening.
@@ -3109,6 +3186,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="twilight" id="twilight"></div></div>
 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
+<div class="contingency" id="briefing" aria-live="polite"></div>
+<button id="briefBtn" onclick="speakBriefing(this)">🔊 Hear the briefing</button>
 <ol class="plan" id="plan"></ol>
 <div class="kit" id="kit"></div>
 <div class="budget" id="budget"></div>
@@ -3325,6 +3404,10 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
  renderPeak();
  renderTwilight();
+ if('speechSynthesis' in window)speechSynthesis.cancel();
+ const bb=$('briefBtn'); if(bb)bb.textContent='🔊 Hear the briefing';
+ $('briefing').innerHTML=T.briefing?`<b>🎙️ ${T.briefing.headline}</b>`+
+  `<div style="margin-top:4px">${T.briefing.text}</div>`:'';
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
  renderKit();
@@ -3669,6 +3752,7 @@ async function save(){
 }
 async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
+  ...(T.briefing?['🎙️ '+T.briefing.text]:[]),
   ...(T.storm&&T.storm.level!=='clear'?['⛈️ '+T.storm.headline+' '+T.storm.detail]:[]),
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
@@ -3928,6 +4012,13 @@ function renderReview(items){
   row.append(when,en,hear,reveal,meaning); el.appendChild(row);});
 }
 function speakText(text){const u=new SpeechSynthesisUtterance(text);u.lang='en-GB';speechSynthesis.speak(u)}
+function speakBriefing(btn){
+ if(!('speechSynthesis' in window)||!T.briefing){btn.textContent='🔇 Speech not available here';return}
+ if(speechSynthesis.speaking){speechSynthesis.cancel();btn.textContent='🔊 Hear the briefing';return}
+ const u=new SpeechSynthesisUtterance(T.briefing.text);u.lang='en-GB';u.rate=1.02;
+ u.onend=u.onerror=()=>{btn.textContent='🔊 Hear the briefing'};
+ btn.textContent='⏹️ Stop briefing';speechSynthesis.speak(u);
+}
 function speak(){speakText(T.phrase.en)}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 load();
