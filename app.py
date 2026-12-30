@@ -5981,11 +5981,47 @@ function renderWeekPlan(wp){
  $('weekPlanMethod').textContent='How I chose: '+wp.method+
   `. ${wp.go_evenings} GO evening${wp.go_evenings===1?'':'s'} this week — strategy: ${wp.strategy}.`;
 }
+function saveSnapshot(j){
+ // Last-good forecast, kept in this browser only so the plan survives
+ // a dead connection at the viewing spot. The payload carries no
+ // coordinates (label + timezone only), and neither does this snapshot.
+ try{localStorage.setItem('ghc-last-forecast-v1',JSON.stringify(
+  {saved_at:Date.now(),label:j.location?j.location.label:'',
+   timezone:j.location?j.location.timezone:'',j}))}catch(e){}
+}
+function readSnapshot(){
+ try{
+  const s=JSON.parse(localStorage.getItem('ghc-last-forecast-v1')||'null');
+  if(!s||!s.j||!s.j.today||Date.now()-s.saved_at>36*3600*1000)return null;
+  const q=new URLSearchParams(LOC.replace(/^\?/,''));
+  const wantLabel=q.get('label'),wantTz=q.get('tz');
+  // Never show another place's sky: the snapshot must match the place
+  // currently asked for (home snapshot only for the home view).
+  if(wantLabel&&s.label!==wantLabel)return null;
+  if(wantTz&&s.timezone!==wantTz)return null;
+  if(!wantLabel&&s.j.location&&s.j.location.mode!=='home')return null;
+  return s;
+ }catch(e){return null}
+}
+function staleAge(ms){const m=Math.max(1,Math.round(ms/60000));
+ return m<60?m+' min':Math.floor(m/60)+'h '+(m%60)+'m'}
 async function load(){
  $('locstatus').textContent='Loading…';
  try{
   const j=await (await fetch('/api/today'+LOC)).json();
   if(j.error) throw new Error(j.error);
+  saveSnapshot(j);
+  applyData(j,null);
+ }catch(e){
+  const s=readSnapshot();
+  if(s){applyData(s.j,s);return;}
+  $('locstatus').textContent='';
+  $('verdict').textContent='⚠️ Weather data is taking a break';
+  $('meta').innerHTML='The agent will retry automatically when you are back online. <button onclick="load()">Retry now</button>';
+ }
+}
+window.addEventListener('online',()=>load());
+function applyData(j,stale){
   WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
   if(j.agent_call){const c=j.agent_call;
    $('callcard').style.display='flex';
@@ -6016,13 +6052,19 @@ async function load(){
    $('feedStatus').textContent=`📆 Calendar feed: ${f.go_sunsets} GO sunset${f.go_sunsets===1?'':'s'} + ${f.go_sunrises} GO sunrise${f.go_sunrises===1?'':'s'} in the next 7 days — subscribe once and only those (60+) ever reach your calendar.`;}
   $('savebtn').disabled=VISITOR;
   $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
-  render(j.today,0); renderReview(j.phrase_review); hist();
+  render(j.today,0); renderReview(j.phrase_review); if(!stale)hist();
   if(!TICKING){TICKING=true;setInterval(tick,1000);}
- }catch(e){
-  $('locstatus').textContent='';
-  $('verdict').textContent='⚠️ Weather data is taking a break';
-  $('meta').innerHTML='The agent will retry automatically. <button onclick="load()">Retry now</button>';
- }
+  if(stale){
+   const when=new Date(stale.saved_at);
+   $('locstatus').textContent='📴 Offline / data unreachable — showing the last forecast saved '+
+    when.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})+
+    ' ('+staleAge(Date.now()-stale.saved_at)+' old) for '+
+    (stale.label||'this place')+'. Scores may have changed since. ';
+   const b=document.createElement('button');
+   b.textContent='Retry now'; b.onclick=()=>load();
+   $('locstatus').appendChild(b);
+   $('savebtn').disabled=true;
+  }
 }
 function mark(btn){document.querySelectorAll('#locbar button').forEach(b=>b.classList.remove('on'));
  if(btn)btn.classList.add('on');}
@@ -6191,7 +6233,9 @@ function tick(){
  else $('count').textContent='🌙 Golden hour has passed for '+T.date.slice(5);
 }
 async function hist(){
- const j=await (await fetch('/api/history')).json();
+ let j;
+ try{j=await (await fetch('/api/history')).json();}
+ catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';return;}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
  $('hist').innerHTML+=(j.history.length?j.history.map(r=>
