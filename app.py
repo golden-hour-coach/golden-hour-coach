@@ -110,7 +110,7 @@ def _fetch_once(lat, lon, tz_name):
                   "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,"
                   "dew_point_2m,relative_humidity_2m,wind_speed_10m,"
                   "wind_direction_10m,wind_gusts_10m,weather_code,snowfall,snow_depth,"
-                  "pressure_msl",
+                  "pressure_msl,uv_index,uv_index_clear_sky",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -2361,6 +2361,147 @@ def barometer_watch(h, i, score, storm_veto=False):
                        "take tonight's sky or defer, not a guarantee")}
 
 
+def uv_watch(h, di, i, leave_dt, sunset_dt, score, storm_veto=False):
+    """Sun-safety coach: golden hour is gentle, the ride out may not be.
+
+    The score never sees ultraviolet. In summer the leave-by time can
+    sit under a UV index of 6+ even though sunset itself is harmless,
+    and anyone arriving early to claim a spot waits in that sun. The
+    forecast now also fetches hourly UV (cloud-adjusted, plus the
+    clear-sky value so cloud's shielding is stated, not hidden): the
+    agent interpolates UV to the actual leave-by minute, names the
+    day's peak, and works out when UV falls below the WHO protection
+    threshold of 3 — the minute shade stops mattering. Missing UV
+    data reports 'unknown', never an assumed safe sun; the
+    thunderstorm veto still wins."""
+    series = h.get("uv_index") or []
+    clear = h.get("uv_index_clear_sky") or []
+    times = h.get("time") or []
+
+    def at(j, src=series):
+        return src[j] if 0 <= j < len(src) else None
+
+    def interp(dt):
+        # Hourly UV is stamped on the hour; interpolate to the minute.
+        base = di * 24 + dt.hour + dt.minute / 60
+        j = int(base)
+        a, b = at(j), at(j + 1)
+        if a is None:
+            return None
+        if b is None:
+            return a
+        return a + (b - a) * (base - j)
+
+    def category(uv):
+        return ("low" if uv < 3 else "moderate" if uv < 6 else
+                "high" if uv < 8 else "very high" if uv < 11
+                else "extreme")
+
+    leave_uv = interp(leave_dt)
+    if leave_uv is None or at(i) is None:
+        return {"level": "unknown",
+                "headline": "UV unavailable right now.",
+                "detail": ("The forecast carried no UV index, so I "
+                           "cannot call the ride out sun-safe."),
+                "actions": [], "leave_uv": None, "sunset_uv": None,
+                "peak_uv": None, "peak_time": None, "safe_from": None,
+                "points": [],
+                "method": "hourly uv_index from the same forecast"}
+    sunset_uv = interp(sunset_dt)
+    day_vals = [(at(j), times[j][11:16]) for j in range(di * 24,
+                min(di * 24 + 24, len(series))) if at(j) is not None]
+    peak_uv, peak_time = max(day_vals) if day_vals else (None, None)
+    # When does UV drop below 3 for good? Scan minute-steps from
+    # leave-by to sunset on the interpolated curve.
+    def first_safe(start):
+        step = start
+        while step <= sunset_dt:
+            v = interp(step)
+            if v is not None and v < 3:
+                return step
+            step += timedelta(minutes=5)
+        return None
+
+    safe_dt = None
+    if peak_uv is not None and peak_uv >= 3 and peak_time:
+        peak_dt = leave_dt.replace(hour=int(peak_time[:2]),
+                                   minute=int(peak_time[3:5]))
+        safe_dt = first_safe(peak_dt)
+    if leave_uv >= 3 and (safe_dt is None or safe_dt < leave_dt):
+        safe_dt = first_safe(leave_dt)
+    safe_from = f"{safe_dt:%H:%M}" if safe_dt else None
+    level = ("high" if leave_uv >= 6 else
+             "moderate" if leave_uv >= 3 else "low")
+    clear_leave = None
+    j = di * 24 + leave_dt.hour
+    if at(j, clear) is not None:
+        clear_leave = at(j, clear)
+    shield = ""
+    if clear_leave and clear_leave >= 3 \
+            and clear_leave > leave_uv + 0.5:
+        shield = (f" Cloud is already shielding you — clear-sky UV "
+                  f"would be {clear_leave:.0f} at leave-by.")
+    facts = (f"UV {leave_uv:.1f} ({category(leave_uv)}) at leave-by "
+             f"{leave_dt:%H:%M}, {sunset_uv:.1f} at sunset, day peak "
+             f"{peak_uv:.0f} at {peak_time}." + shield)
+    actions = []
+    if storm_veto:
+        headline = ("🧴 UV is not tonight's problem — the storm veto "
+                    "is; stay in.")
+    elif score < 40:
+        headline = (f"🧴 No ride tonight, but the day still peaks at "
+                    f"UV {peak_uv:.0f} ({peak_time}) — protection "
+                    f"until {safe_from or 'sunset'} if you are out "
+                    f"earlier." if peak_uv >= 3 else
+                    "🧴 UV stays low all day — no sun protection "
+                    "needed for a window glance.")
+    elif level == "high":
+        headline = (f"🧴 UV {leave_uv:.0f} ({category(leave_uv)}) "
+                    f"when you leave — golden hour is gentle, the "
+                    f"ride out is not. Protection until "
+                    f"{safe_from or 'sunset'}.")
+    elif level == "moderate":
+        headline = (f"🧴 UV {leave_uv:.0f} (moderate) at leave-by — "
+                    f"worth sunscreen for the ride and the wait; "
+                    f"below the protection threshold from "
+                    f"{safe_from or 'sunset'}.")
+    else:
+        headline = (f"🧴 UV already down to {leave_uv:.1f} at "
+                    f"leave-by — no sun protection needed tonight"
+                    + (f" (the day peaked at {peak_uv:.0f})."
+                       if peak_uv >= 3 else "."))
+    if level in ("high", "moderate") and score >= 40 \
+            and not storm_veto:
+        actions.append({"icon": "🧴", "text": (
+            "SPF 30+ on face, neck and forearms before you leave — "
+            "sweat and the ride strip it faster than the label "
+            "admits; reapply if you arrive early and wait in sun.")})
+        actions.append({"icon": "🧢", "text": (
+            "A cap or sleeves beat shade-hunting at the spot: you "
+            "chose that horizon for its open sky, which is exactly "
+            "where there is no shade.")})
+        if safe_from:
+            actions.append({"icon": "🌤️", "text": (
+                f"From {safe_from} UV falls below 3 — after that, "
+                f"only the glare coach's sunglasses still matter.")})
+    points = [{"time": times[j][11:16], "uv": round(at(j), 1),
+               "is_leave_hour": j == di * 24 + leave_dt.hour}
+              for j in range(max(di * 24, i - 6),
+                             min(di * 24 + 24, i + 2))
+              if at(j) is not None and j < len(times)]
+    return {"level": level, "headline": headline,
+            "detail": f"Why: {facts}", "actions": actions,
+            "leave_uv": round(leave_uv, 1),
+            "leave_category": category(leave_uv),
+            "sunset_uv": round(sunset_uv, 1),
+            "peak_uv": round(peak_uv, 1), "peak_time": peak_time,
+            "safe_from": safe_from, "points": points,
+            "method": ("hourly cloud-adjusted UV interpolated to the "
+                       "leave-by minute; WHO bands (3+ protect, 6+ "
+                       "high), clear-sky UV shown when cloud is "
+                       "shielding you — a forecast, not a dosimeter")}
+
+
 def optical_watch(sunset_dt, az, low, mid, high, visibility_km, score,
                   twilight=None, storm_veto=False):
     """The other sky: optical phenomena the sunset score never sees.
@@ -3316,6 +3457,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                            storm_veto=storm["veto"])
     _snow = snow_watch(h, di, i, score, az, storm_veto=storm["veto"])
     _baro = barometer_watch(h, i, score, storm_veto=storm["veto"])
+    _uv = uv_watch(h, di, i, leave, sunset_dt, score,
+                   storm_veto=storm["veto"])
     _optical = optical_watch(sunset_dt, az, low, mid, high, vis, score,
                              twilight=twilight, storm_veto=storm["veto"])
     _disc = sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, vis,
@@ -3414,6 +3557,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
+        "uv": _uv,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark,
         "peak_glow": peak, "rainbow": rainbow,
@@ -3805,6 +3949,12 @@ def kit_list(t):
         add("🧥", "Waterproof shell",
             "barometer falling fast — a front is coming and the "
             "forecast can deteriorate before the ride home")
+    uv = t.get("uv") or {}
+    if uv.get("level") in ("high", "moderate"):
+        add("🧴", "Sunscreen + cap",
+            f"UV {uv.get('leave_uv')} at leave-by — protection "
+            f"until {uv.get('safe_from') or 'sunset'}",
+            uv.get("level") == "high")
     gr = t.get("ground") or {}
     if gr.get("state") == "puddles":
         add("🧦", "Spare socks",
@@ -4329,6 +4479,9 @@ def calendar_feed(result):
                 + ([f"Barometer: {d['barometer']['headline']}"]
                    if (d.get("barometer") or {}).get("level")
                    == "notable" else [])
+                + ([f"UV: {d['uv']['headline']}"]
+                   if (d.get("uv") or {}).get("level")
+                   in ("high", "moderate") else [])
                 + ([f"Optical: {d['optical']['headline']}"]
                    if (d.get("optical") or {}).get("level")
                    in ("promising", "possible") else [])
@@ -4576,8 +4729,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -4793,6 +4946,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="ground" id="ground" aria-live="polite"></div>
 <div class="snow" id="snow" aria-live="polite"></div>
 <div class="barometer" id="barometer" aria-live="polite"></div>
+<div class="uv" id="uv" aria-live="polite"></div>
 <div class="optical" id="optical" aria-live="polite"></div>
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="planets" id="planets" aria-live="polite"></div>
@@ -5049,7 +5203,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -5114,6 +5268,16 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${ba.detail}</div>`+
   (ba.actions&&ba.actions.length?`<ul>`+ba.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${ba.method}.</div>`:''; 
+ const uv=T.uv;
+ $('uv').innerHTML=uv?`<b>🧴 Sun-safety — UV on the ride out</b>`+
+  `<div style="margin-top:4px">${uv.headline}</div>`+
+  (uv.points&&uv.points.length>2?(()=>{const hi=Math.max(3,...uv.points.map(p=>p.uv));
+    return `<div class="barospark" role="img" aria-label="UV index ${uv.leave_uv} at leave-by, day peak ${uv.peak_uv} at ${uv.peak_time}">`+
+    uv.points.map(p=>`<i class="${p.is_leave_hour?'now':''}" style="height:${Math.round(8+92*p.uv/hi)}%" title="${p.time} · UV ${p.uv}"></i>`).join('')+`</div>`+
+    `<div class="muted" style="display:flex;justify-content:space-between"><span>${uv.points[0].time} · UV ${uv.points[0].uv}</span><span>leave-by UV ${uv.leave_uv}</span><span>sunset UV ${uv.sunset_uv}</span></div>`;})():'')+
+  `<div class="muted" style="margin-top:4px">${uv.detail}</div>`+
+  (uv.actions&&uv.actions.length?`<ul>`+uv.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${uv.method}.</div>`:'';
  const op=T.optical;
  $('optical').innerHTML=op?`<b>🎀 Optical watch — the other sky</b>`+
   `<div style="margin-top:4px">${op.headline}</div>`+
@@ -5426,6 +5590,7 @@ async function copyPlan(btn){
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.uv&&['high','moderate'].includes(T.uv.level)?['🧴 '+T.uv.headline+' '+T.uv.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
