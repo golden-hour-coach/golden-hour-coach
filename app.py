@@ -53,8 +53,8 @@ _caches = {}  # (lat, lon, tz_name) -> {"at": ts, "data": (weather, aqi)}
 _lock = threading.Lock()
 _TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
 
-def _get(url):
-    with urllib.request.urlopen(url, timeout=20) as r:
+def _get(url, timeout=20):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
         return json.load(r)
 
 def tzinfo_for(tz_name, tz_offset=None):
@@ -145,6 +145,29 @@ def _fetch_once(lat, lon, tz_name):
                 models[label] = {"time": mh["time"], **series}
         if models:
             w["_models"] = models
+    except Exception:
+        pass
+    # Space weather: NOAA SWPC planetary Kp forecast (3-hour blocks,
+    # ~3 days). Optional by design — aurora watch reports 'unknown'
+    # without it, never an assumed quiet sky. Short timeout so a slow
+    # space-weather feed can never hold up the sunset forecast.
+    try:
+        rows = _get("https://services.swpc.noaa.gov/products/"
+                    "noaa-planetary-k-index-forecast.json", timeout=8)
+        kp = []
+        for row in rows or []:
+            if isinstance(row, dict):
+                t, v = row.get("time_tag"), row.get("kp", row.get("Kp"))
+            elif isinstance(row, (list, tuple)) and len(row) >= 2:
+                t, v = row[0], row[1]
+            else:
+                continue
+            try:
+                kp.append([str(t), float(v)])
+            except (TypeError, ValueError):
+                continue  # header row / NaN bins are skipped, not zeroed
+        if kp:
+            w["_kp"] = kp
     except Exception:
         pass
     return (w, aqi)
@@ -441,6 +464,139 @@ def meteor_watch(h, di, d, lat, twilight, moon, storm_veto=False):
                        "layers combined), moonlight washout, hemisphere "
                        "radiant access and night visibility; peak dates "
                        "are approximate and drift a day year to year")}
+
+
+def aurora_watch(kp_rows, lat, lon, sunset_dt, twilight, moon,
+                 night_cloud_pct=None, storm_veto=False):
+    """After true night, a second sky: will the aurora reach this far?
+
+    Geomagnetic activity is the one forecast the sunset score cannot
+    see, so the agent also reads NOAA SWPC's planetary Kp forecast
+    (3-hour blocks, about three days out). Where you stand matters
+    magnetically, not geographically: geomagnetic latitude is worked
+    out from a centred-dipole approximation (north magnetic pole
+    80.65°N, 72.68°W), and the Kp needed for the auroral oval's
+    equatorward edge — plus the ~1000 km you can see it from — to
+    reach you falls as that latitude rises. Tonight's best Kp block
+    between sunset and ten hours after is then judged against that
+    threshold, discounted in words by forecast night cloud and
+    moonlight. Beyond the Kp forecast horizon, or if the feed failed,
+    the answer is an honest 'unknown', never an assumed quiet sky.
+    The thunderstorm veto still wins."""
+    pole_lat, pole_lon = 80.65, -72.68
+    phi, lam = math.radians(lat), math.radians(lon)
+    pp, pl = math.radians(pole_lat), math.radians(pole_lon)
+    sin_mlat = (math.sin(phi) * math.sin(pp)
+                + math.cos(phi) * math.cos(pp) * math.cos(lam - pl))
+    mlat = math.degrees(math.asin(max(-1, min(1, sin_mlat))))
+    required = max(0.0, min(9.0, (66 - abs(mlat)) / 2.4))
+    # Bearing toward the nearer magnetic pole: where to look.
+    t_lat, t_lon = (pole_lat, pole_lon) if lat >= 0 else (-pole_lat, pole_lon + 180)
+    dlam = math.radians(t_lon - lon)
+    y = math.sin(dlam) * math.cos(math.radians(t_lat))
+    x = (math.cos(phi) * math.sin(math.radians(t_lat))
+         - math.sin(phi) * math.cos(math.radians(t_lat)) * math.cos(dlam))
+    look = round(math.degrees(math.atan2(y, x))) % 360
+    look_compass = COMPASS8[round(look / 45) % 8]
+    astro = next((p_["time"] for p_ in twilight["phases"]
+                  if p_["key"] == "astronomical_dusk"), None)
+    base = {"geomagnetic_latitude": round(mlat, 1),
+            "required_kp": round(required, 1),
+            "look_degrees": look, "look_compass": look_compass,
+            "true_night_at": astro,
+            "night_cloud_pct": night_cloud_pct,
+            "moon_illumination_pct": moon["illumination_pct"],
+            "method": ("NOAA SWPC Kp forecast (3-hour blocks) vs the Kp "
+                       "this geomagnetic latitude needs, from a centred-"
+                       "dipole approximation; night cloud and moonlight "
+                       "judged in words, not hidden in the number")}
+    blocks = []
+    start = sunset_dt.astimezone(timezone.utc)
+    for t_str, kp in kp_rows or []:
+        try:
+            t = datetime.fromisoformat(str(t_str).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+        if start - timedelta(hours=3) <= t <= start + timedelta(hours=10):
+            blocks.append((t, kp))
+    if not blocks:
+        return {**base, "level": "unknown", "kp_forecast": None,
+                "kp_peak_local": None, "g_scale": None, "actions": [],
+                "headline": ("🌌 Aurora unknown tonight — no Kp forecast "
+                             "covers this night (the feed reaches ~3 days "
+                             "out), so I won't guess."),
+                "detail": (f"Why: geomagnetic latitude ≈ {mlat:.0f}°, so "
+                           f"aurora here needs roughly Kp {required:.1f}+; "
+                           f"check again inside the 3-day window.")}
+    peak_t, peak_kp = max(blocks, key=lambda b: b[1])
+    peak_local = peak_t.astimezone(sunset_dt.tzinfo)
+    g = f"G{min(5, int(peak_kp) - 4)}" if peak_kp >= 5 else None
+    margin = peak_kp - required
+    if margin >= 1.5:
+        level = "promising"
+    elif margin >= 0:
+        level = "possible"
+    elif margin >= -1.5:
+        level = "watch"
+    else:
+        level = "unlikely"
+    cloud_note = ""
+    if night_cloud_pct is not None and night_cloud_pct >= 70 \
+            and level in ("promising", "possible"):
+        cloud_note = (f" But night cloud ≈ {night_cloud_pct}% may hide "
+                      f"it — gaps decide.")
+    elif moon["illumination_pct"] >= 85 and level in ("promising", "possible"):
+        cloud_note = (f" A {moon['illumination_pct']}% moon will wash out "
+                      f"faint arcs; bright curtains still show.")
+    facts = (f"Kp peaks ≈ {peak_kp:.1f}" + (f" ({g} storm)" if g else "")
+             + f" in the block from {peak_local:%H:%M}; geomagnetic "
+               f"latitude ≈ {mlat:.0f}° needs ≈ Kp {required:.1f}+"
+             + (f"; night cloud ≈ {night_cloud_pct}%"
+                if night_cloud_pct is not None else "")
+             + f"; moon {moon['illumination_pct']}% lit")
+    if storm_veto and level in ("promising", "possible", "watch"):
+        headline = ("🌌 Aurora may be active, but the thunderstorm veto "
+                    "wins — no night-sky trip tonight.")
+    elif level == "promising":
+        headline = (f"🌌 Aurora promising: Kp ≈ {peak_kp:.1f} should push "
+                    f"the oval over you — face {look}° {look_compass} "
+                    f"after true night" + (f" ({astro})" if astro else "")
+                    + "." + cloud_note)
+    elif level == "possible":
+        headline = (f"🌌 Aurora possible low toward {look}° {look_compass}: "
+                    f"Kp ≈ {peak_kp:.1f} just reaches this latitude — "
+                    f"worth a dark-horizon check after true night"
+                    + (f" ({astro})" if astro else "") + "." + cloud_note)
+    elif level == "watch":
+        headline = (f"🌌 Aurora close but probably short: Kp ≈ {peak_kp:.1f} "
+                    f"vs ≈ {required:.1f} needed here — if it surges, "
+                    f"look {look}° {look_compass}.")
+    else:
+        headline = (f"🌌 No aurora expected here tonight: Kp ≈ {peak_kp:.1f} "
+                    f"is well under the ≈ {required:.1f} this latitude "
+                    f"needs.")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        actions = [
+            {"icon": "🧭", "text": (
+                f"Find the darkest horizon toward {look}° {look_compass}, "
+                f"away from streetlights; aurora here starts as a pale "
+                f"arc or glow, not curtains overhead.")},
+            {"icon": "📱", "text": (
+                "Phone night mode, 3–10 s, braced: the camera sees faint "
+                "green long before your eyes do — check the photo, then "
+                "look again.")},
+            {"icon": "🧣", "text": (
+                "Substorms surge in bursts over 20–40 min: give it a "
+                "patient half hour in the warmest layer you own rather "
+                "than a two-minute glance.")}]
+    return {**base, "level": level, "kp_forecast": round(peak_kp, 2),
+            "kp_peak_local": f"{peak_local:%H:%M}", "g_scale": g,
+            "margin": round(margin, 1),
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions}
 
 def _mix_rgb(a, b, t):
     return tuple(round(a[i] + (b[i] - a[i]) * max(0.0, min(1.0, t))) for i in range(3))
@@ -1901,7 +2057,7 @@ def ground_watch(h, di, i, score, az, temp_c, wind_kmh):
                        "puddles at wetness ≥ 2 mm-equivalent, wet ≥ 0.8, "
                        "damp ≥ 0.25 — forecast amounts, not a rain gauge")}
 
-def score_day(w, aqi, di, lat=LAT, tz=TZ):
+def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
     hour = int(sunset[11:13])
@@ -2046,6 +2202,10 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                            _temps[i] if i < len(_temps) else None, wind)
     _meteor = meteor_watch(h, di, d, lat, twilight, _moon,
                            storm_veto=storm["veto"])
+    _aurora = aurora_watch(w.get("_kp"), lat, lon, sunset_dt, twilight,
+                           _moon,
+                           night_cloud_pct=_meteor.get("night_cloud_pct"),
+                           storm_veto=storm["veto"])
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -2096,6 +2256,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
+        "aurora": _aurora,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2165,6 +2326,11 @@ def briefing(t):
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
                     "meteors are on tonight.")
+        elif (t.get("aurora") or {}).get("level") in ("promising", "possible"):
+            _au = t["aurora"]
+            risk = (f" And after true night, face {_au['look_degrees']} "
+                    f"degrees {_au['look_compass']} — aurora is "
+                    f"{_au['level']} tonight.")
     if not risk and not storm.get("veto") and score < 40 \
             and rainbow.get("chance_pct", 0) >= 25:
         risk = (f" One exception: a {rainbow['chance_pct']} percent "
@@ -2753,7 +2919,7 @@ def week_plan(days):
 def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
     w, aqi, cached_at = fetch_all(lat, lon, tz_name)
     tz = tzinfo_for(tz_name, tz_offset)
-    days = [score_day(w, aqi, di, lat, tz) for di in range(len(w["daily"]["sunset"]))]
+    days = [score_day(w, aqi, di, lat, tz, lon) for di in range(len(w["daily"]["sunset"]))]
     today = days[0]
     for d in days:
         d["advice"] = advice(d)
@@ -3313,6 +3479,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <div class="ground" id="ground" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
+<div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -3563,7 +3730,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -3612,6 +3779,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${gr.detail}</div>`+
   (gr.actions&&gr.actions.length?`<ul>`+gr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${gr.method}.</div>`:'';
+ const au=T.aurora;
+ $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
+  `<div style="margin-top:4px">${au.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${au.detail}</div>`+
+  (au.actions&&au.actions.length?`<ul>`+au.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${au.method}.</div>`:'';
  const me=T.meteor;
  $('meteor').innerHTML=me?`<b>☄️ Meteor watch — after the afterglow</b>`+
   `<div style="margin-top:4px">${me.headline}</div>`+
@@ -3888,6 +4061,7 @@ async function copyPlan(btn){
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
