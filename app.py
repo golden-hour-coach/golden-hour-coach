@@ -127,6 +127,10 @@ def sunset_azimuth(d, lat=LAT):
     cos_az = math.sin(decl) / max(0.2, math.cos(math.radians(lat)))
     return round(360 - math.degrees(math.acos(max(-1, min(1, cos_az)))))
 
+def sunrise_azimuth(d, lat=LAT):
+    """Mirror of sunset_azimuth: where the sun comes up, for dawn patrol."""
+    return (360 - sunset_azimuth(d, lat)) % 360
+
 def twilight_times(d, lat, sunset_dt):
     """Golden/blue-hour and twilight phase times from solar geometry.
 
@@ -380,6 +384,29 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     }
     recheck = sunset_dt - timedelta(minutes=60)
     twilight = twilight_times(d, lat, sunset_dt)
+    # Dawn patrol: score this day's sunrise with the exact same formula, so
+    # tonight's sunset can be weighed against tomorrow morning's sunrise.
+    sr_hour = int(w["daily"]["sunrise"][di][11:13])
+    si = min(di * 24 + sr_hour, len(h["time"]) - 1)
+    sr_low = h["cloud_cover_low"][si] or 0
+    sr_mh = max(h["cloud_cover_mid"][si] or 0, h["cloud_cover_high"][si] or 0)
+    sr_rain = h["precipitation_probability"][si] or 0
+    sr_vis = (h["visibility"][si] or 0) / 1000
+    sr_low_before = h["cloud_cover_low"][max(0, si - 2)] or 0
+    sr_score = _score_total(_score_parts(sr_mh, sr_low, sr_rain, sr_vis,
+                                         sr_low_before), sr_low, sr_rain)
+    sr_az = sunrise_azimuth(d, lat)
+    dawn_start = sunrise_dt - timedelta(minutes=18)
+    dawn_leave = dawn_start - timedelta(minutes=spot[2] + 10)
+    dawn = {"date": day, "sunrise": w["daily"]["sunrise"][di][11:16],
+            "score": sr_score, "compass_degrees": sr_az,
+            "compass": COMPASS8[round(sr_az / 45) % 8],
+            "compass_zh": COMPASS8_ZH[round(sr_az / 45) % 8],
+            "clouds": {"low": sr_low, "mid_high": sr_mh},
+            "rain_probability": sr_rain, "visibility_km": round(sr_vis, 1),
+            "best_window": f"{dawn_start:%H:%M}–{sunrise_dt + timedelta(minutes=17):%H:%M}",
+            "leave_by": f"{dawn_leave:%H:%M}",
+            "alarm": f"{dawn_leave - timedelta(minutes=20):%H:%M}"}
     if score >= 40:
         plan = [
             {"time": f"{leave:%H:%M}", "icon": "🚲",
@@ -423,7 +450,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
-        "twilight": twilight,
+        "twilight": twilight, "dawn": dawn,
         "moon": moon_tonight(sunset_dt, lat, low, mid, vis, twilight),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
         "recheck_iso": recheck.isoformat(),
@@ -606,6 +633,45 @@ def agent_memory(today):
             "best": {"date": best["date"], "score": round(best["score"])},
             "go_evenings": go, "summary": summary}
 
+def dawn_patrol(days):
+    """Tonight vs tomorrow morning, one agent decision: chase the sunset,
+    set an alarm for sunrise, do both, or sleep through both. Tomorrow's
+    sunrise is scored with the same formula as tonight's sunset, so the
+    comparison is like-for-like — no extra API call, the hourly data for
+    tomorrow morning is already in the 7-day forecast."""
+    tonight = days[0]
+    dawn = days[1]["dawn"] if len(days) > 1 else tonight["dawn"]
+    ts, ds = tonight["score"], dawn["score"]
+    if ts >= 60 and ds >= 60:
+        verdict = "BOTH"
+        headline = "A double-header: tonight's sunset and tomorrow's sunrise both deliver."
+        detail = (f"Sunset {tonight['sunset']} scores {ts}/100; sunrise {dawn['sunrise']} "
+                  f"scores {ds}/100. Alarm for {dawn['alarm']} if you want both.")
+    elif ds >= 60 and ds > ts:
+        verdict = "ALARM"
+        headline = "Skip tonight — tomorrow's sunrise is the better sky. Set the alarm."
+        detail = (f"Tonight only {ts}/100, but sunrise {dawn['sunrise']} scores {ds}/100. "
+                  f"Alarm {dawn['alarm']}, leave by {dawn['leave_by']}, "
+                  f"face {dawn['compass_degrees']}° {dawn['compass']}.")
+    elif ts >= 60:
+        verdict = "TONIGHT"
+        headline = "Tonight is the one — tomorrow's sunrise won't match it. Sleep in."
+        detail = (f"Sunset scores {ts}/100 against tomorrow's {ds}/100 at "
+                  f"{dawn['sunrise']}; no alarm needed.")
+    elif ds >= 40 and ds > ts:
+        verdict = "MAYBE_DAWN"
+        headline = "Neither is a sure thing, but dawn edges it if you're up anyway."
+        detail = (f"Tonight {ts}/100, tomorrow's sunrise {dawn['sunrise']} {ds}/100 — "
+                  f"only worth the {dawn['alarm']} alarm if you're an early riser.")
+    else:
+        verdict = "NEITHER"
+        headline = "Neither tonight nor tomorrow dawn earns the trip. Rest up."
+        detail = (f"Sunset {ts}/100, sunrise {dawn['sunrise']} {ds}/100 — "
+                  "the agent will keep watching for a better sky.")
+    return {"verdict": verdict, "headline": headline, "detail": detail,
+            "tonight_score": ts, "tonight_sunset": tonight["sunset"],
+            "tomorrow": dawn}
+
 def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
     w, aqi, cached_at = fetch_all(lat, lon, tz_name)
     tz = tzinfo_for(tz_name, tz_offset)
@@ -618,6 +684,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     best = max(days, key=lambda d: d["score"])
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
+            "dawn_patrol": dawn_patrol(days),
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
@@ -966,6 +1033,16 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <button id="remindBtn" onclick="scheduleReminder(this)">🔔 Remind me to leave</button>
 <div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
+<div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
+<div class="cityrow"><span class="cityname">🌇 Tonight</span>
+<span class="bar"><i id="dawnTonightBar"></i></span>
+<span class="citymeta" id="dawnTonightMeta"></span></div>
+<div class="cityrow"><span class="cityname">🌅 Tomorrow</span>
+<span class="bar"><i id="dawnTomorrowBar"></i></span>
+<span class="citymeta" id="dawnTomorrowMeta"></span></div>
+<p style="margin:12px 0 4px"><b id="dawnHeadline"></b></p>
+<div class="muted" id="dawnDetail"></div></div>
+
 <div class="grid" id="stats"></div>
 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
@@ -1019,7 +1096,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -1131,6 +1208,17 @@ async function load(){
    $('callhead').textContent=c.headline;
    $('calldetail').textContent=c.detail;}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
+  DAWN=j.dawn_patrol||null;
+  if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;
+   $('dawncard').style.display='block';
+   $('dawnTonightBar').style.width=DAWN.tonight_score+'%';
+   $('dawnTonightMeta').innerHTML=`<b>${DAWN.tonight_score}</b>/100 · 🌇 ${DAWN.tonight_sunset}`;
+   $('dawnTomorrowBar').style.width=m.score+'%';
+   $('dawnTomorrowMeta').innerHTML=`<b>${m.score}</b>/100 · 🌅 ${m.sunrise}`;
+   $('dawnHeadline').textContent=DAWN.headline;
+   $('dawnDetail').textContent=DAWN.detail+
+    ` Best dawn window ${m.best_window} · face ${m.compass_degrees}° ${m.compass} ${m.compass_zh}.`;
+  }else{$('dawncard').style.display='none';}
   $('locstatus').textContent='Showing '+(j.location?j.location.label:'demo location')+
    (j.location?' ('+j.location.timezone+')':'')+' · data '+j.data_age_minutes+' min old'+
    (VISITOR?' · not stored':'');
@@ -1261,6 +1349,7 @@ async function copyPlan(btn){
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
+  ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
