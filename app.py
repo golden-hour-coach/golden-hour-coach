@@ -667,6 +667,74 @@ def model_check(w, sunset_hour_iso, score, rain, vis, low_before,
                      "cloud layers with the same formula; rain and "
                      "visibility held at the main forecast.")}
 
+def contingency_plan(score, trigger, rainbow, moon, spot_name, leave_by,
+                     peak, az, best_window):
+    """Plan A / B / C, decided before the sky does.
+
+    A single GO/MAYBE/SKIP call is brittle: one cloud bank at the wrong
+    minute and the evening feels wasted. So the agent pre-commits to a
+    decision tree built from its own modules — the re-check low-cloud
+    trigger decides Plan A, the rainbow watch and tonight's moon shape
+    Plan B if the west seals over, and Plan C protects tomorrow (dawn
+    patrol or the week's best evening, filled in by assess()). At the
+    re-check there is nothing to deliberate: read the low cloud, follow
+    the branch."""
+    thr = trigger.get("threshold_low_pct")
+    recheck = trigger.get("recheck_at")
+    if score >= 60 and thr is not None:
+        a_cond = f"At the {recheck} re-check, low cloud ≤ {thr}%"
+        a_act = (f"Ride to {spot_name} — leave by {leave_by}, face "
+                 f"{az}° {COMPASS8[round(az / 45) % 8]}, peak glow "
+                 f"≈ {peak['peak_time']}.")
+    elif thr is not None and trigger.get("target_decision") == "GO":
+        a_cond = f"At the {recheck} re-check, low cloud drops to ≤ {thr}%"
+        a_act = (f"Upgrade to GO: ride to {spot_name}, leave by "
+                 f"{leave_by}, face {az}° {COMPASS8[round(az / 45) % 8]}.")
+    elif score >= 40:
+        a_cond = "The sky holds roughly as forecast"
+        a_act = (f"Only if you're already out: glance {az}° "
+                 f"{COMPASS8[round(az / 45) % 8]} during {best_window}, "
+                 f"no special trip.")
+    else:
+        a_cond = "Nothing dramatic changes by the re-check"
+        a_act = ("Stay home — practise today's phrase and save the ride "
+                 "for a sky that earns it.")
+    if rainbow["chance_pct"] >= 25:
+        b_cond = "Low cloud seals the west, but showers sit opposite"
+        b_act = (f"Turn around {rainbow['check_window']}: face "
+                 f"{rainbow['look_degrees']}° {rainbow['look_compass']} "
+                 f"for the {rainbow['chance_pct']}% rainbow chance — the "
+                 f"eastern sky rescues the evening.")
+    elif rainbow["chance_pct"] >= 10:
+        b_cond = "The west disappoints and a shower pops up opposite"
+        b_act = (f"Quick turn-around check {rainbow['check_window']} "
+                 f"facing {rainbow['look_degrees']}° "
+                 f"{rainbow['look_compass']} ({rainbow['chance_pct']}% "
+                 f"rainbow chance), then call it a night.")
+    else:
+        b_cond = "The west seals over with no rainbow setup"
+        b_act = (f"Window glance during {best_window}, then tonight's "
+                 f"moon: {moon['phase'].lower()}, "
+                 f"{moon['illumination_pct']}% lit — {moon['verdict']}.")
+    branches = [
+        {"label": "Plan A", "icon": "🌇", "condition": a_cond,
+         "action": a_act},
+        {"label": "Plan B", "icon": "🌈" if rainbow["chance_pct"] >= 10
+         else "🌙", "condition": b_cond, "action": b_act},
+        {"label": "Plan C", "icon": "🛟",
+         "condition": "Tonight is a write-off",
+         "action": ("Protect tomorrow: check the dawn-patrol call and "
+                    "the week planner before setting any alarm.")},
+    ]
+    headline = (f"Decide at {recheck}, not at sunset: read the updated "
+                f"low cloud and follow the branch — no dithering while "
+                f"the light goes.")
+    return {"headline": headline, "decide_at": recheck,
+            "branches": branches,
+            "note": ("Built from the re-check trigger, rainbow watch and "
+                     "moon modules; Plan C is completed with tomorrow's "
+                     "dawn and the week's best evening.")}
+
 def peak_glow(h, i, sunset_dt, score):
     """The minute the colour should be strongest — not just "sunset".
 
@@ -772,6 +840,73 @@ def phrase_review(today_str, days=3):
         phrase, _ = phrase_for_date(d)
         out.append(dict(phrase, date=d.isoformat(), days_ago=back))
     return out
+
+def _shutter_label(seconds):
+    if seconds >= 1:
+        return f"{seconds:.1f}".rstrip("0").rstrip(".") + "s"
+    standard = [2000, 1000, 500, 250, 125, 60, 30, 15, 8, 4, 2]
+    denom = min(standard, key=lambda d: abs(math.log2(d * seconds)))
+    return f"1/{denom}"
+
+def _camera_settings(ev, fnum):
+    """Pick the lowest ISO that keeps the shutter hand-holdable (≤1/60)
+    at this aperture and scene brightness (EV at ISO 100)."""
+    for iso in (100, 200, 400, 800, 1600, 3200):
+        seconds = fnum ** 2 / (2 ** ev * iso / 100)
+        if seconds <= 1 / 60 or iso == 3200:
+            return {"aperture": fnum, "iso": iso,
+                    "shutter": _shutter_label(seconds),
+                    "text": f"f/{fnum:g} · ISO {iso} · {_shutter_label(seconds)}"}
+
+def camera_coach(score, low, mid, high, vis, aqi_value, peak):
+    """Exposure starting points for tonight, from the same forecast.
+
+    Scene brightness (EV) falls as low cloud seals the west, the mid/high
+    canvas thickens and haze eats visibility; colour temperature warms
+    with the score and cools under a grey low-cloud lid. Honest estimates
+    to start from — the histogram still has the final say. The one piece
+    of advice that matters most: lock white balance at daylight, or auto
+    WB will neutralise exactly the colour you rode out for."""
+    mh = max(mid, high)
+    ev = 11.8 - 2.4 * low / 100 - 0.9 * mh / 100 \
+        - max(0.0, 10 - vis) / 10 * 0.8 \
+        - (0.4 if aqi_value is not None and aqi_value > 100 else 0)
+    ev = round(max(6.5, min(12.0, ev)) * 2) / 2
+    kelvin = 6000 - 22 * score + (300 if low >= 70 else 0) \
+        - (300 if aqi_value is not None and aqi_value > 100 else 0)
+    kelvin = int(round(max(3600, min(6500, kelvin)) / 100.0)) * 100
+    sky_comp = -1.0 if score >= 75 else -0.7 if score >= 40 else -0.3
+    rows = [
+        {"shot": "🌇 Sky colour", "time": peak["peak_time"],
+         "settings": _camera_settings(ev, 8),
+         "phone": f"tap the brightest sky, lock focus/exposure, {sky_comp:+.1f} EV",
+         "why": "protect the highlights — blown colour never comes back"},
+        {"shot": "🌳 Silhouette", "time": peak["peak_time"],
+         "settings": _camera_settings(ev + 1.7, 8),
+         "phone": "expose for the sky, −1.7 EV, let the foreground go black",
+         "why": "a clean black shape reads better than a muddy half-lit one"},
+        {"shot": "🧍 Backlit portrait", "time": peak["peak_time"],
+         "settings": _camera_settings(ev - 1.3, 2.8),
+         "phone": "tap the face, +0.7 EV, or add fill from a second phone torch",
+         "why": "the face sits ~1–2 stops under the sky; expose for the person"},
+        {"shot": "🌆 Afterglow", "time": peak["window_end"],
+         "settings": _camera_settings(ev - 2.2, 5.6),
+         "phone": "night mode or brace the phone — light falls ~2 stops after peak",
+         "why": "the blue-hour balance; colours deepen as the scene darkens"},
+    ]
+    if score >= 40:
+        headline = (f"Scene ≈ {kelvin}K, EV{ev:g} at peak {peak['peak_time']} — "
+                    "lock white balance at daylight (≈5500K) so auto WB "
+                    "doesn't wash out the colour you came for.")
+    else:
+        headline = (f"Flat light, scene ≈ {kelvin}K, EV{ev:g} at "
+                    f"{peak['peak_time']} — these settings suit moody "
+                    "close-ups and reflections better than the wide sky.")
+    return {"ev": ev, "kelvin": kelvin, "headline": headline, "rows": rows,
+            "method": ("EV from low cloud, mid/high canvas, visibility and "
+                       "haze; colour temperature from the score, a grey "
+                       "low-cloud lid and haze. Starting points only — "
+                       "check the histogram and bracket.")}
 
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
@@ -886,6 +1021,9 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         at = next((k for k, s_ in enumerate(plan)
                    if s_["time"] > step["time"]), len(plan))
         plan.insert(at, step)
+    _trigger = decision_trigger(score, mh, low, rain, vis, low_before,
+                                f"{recheck:%H:%M}")
+    _moon = moon_tonight(sunset_dt, lat, low, mid, vis, twilight)
     return {
         "date": day, "sunset": sunset[11:16], "sunrise": w["daily"]["sunrise"][di][11:16],
         "compass_degrees": az, "compass": COMPASS8[round(az / 45) % 8],
@@ -912,11 +1050,13 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
         "twilight": twilight, "dawn": dawn,
-        "moon": moon_tonight(sunset_dt, lat, low, mid, vis, twilight),
+        "moon": _moon,
         "palette": palette(score, low, mid, high, a[0], vis),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
-        "decision_trigger": decision_trigger(score, mh, low, rain, vis,
-                                             low_before, f"{recheck:%H:%M}"),
+        "decision_trigger": _trigger,
+        "contingency": contingency_plan(
+            score, _trigger, rainbow, _moon, spot[0], f"{leave:%H:%M}",
+            peak, az, f"{best_start:%H:%M}–{best_end:%H:%M}"),
         "model_check": model_check(w, f"{day}T{hour:02d}:00", score, rain,
                                    vis, low_before, f"{recheck:%H:%M}"),
         "recheck_iso": recheck.isoformat(),
@@ -925,6 +1065,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
         "peak_glow": peak, "rainbow": rainbow,
+        "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
@@ -1443,6 +1584,26 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
         d["photo_tips"] = photo_tips(d)
         d["kit"] = kit_list(d)
     best = max(days, key=lambda d: d["score"])
+    # Complete today's Plan C with what only the week view knows:
+    # tomorrow's dawn score and the week's best evening.
+    if len(days) > 1 and today.get("contingency"):
+        dawn_next = days[1].get("dawn") or {}
+        branch_c = today["contingency"]["branches"][2]
+        if dawn_next.get("score", 0) >= 60:
+            branch_c["action"] = (
+                f"Set the dawn alarm for {dawn_next['alarm']} — tomorrow's "
+                f"sunrise scores {dawn_next['score']}/100, face "
+                f"{dawn_next['compass_degrees']}° {dawn_next['compass']}, "
+                f"leave by {dawn_next['leave_by']}.")
+        elif best["date"] != today["date"] and best["score"] >= 60:
+            branch_c["action"] = (
+                f"Save the ride for {best['date'][5:]} — the week's best "
+                f"evening at {best['score']}/100 (leave by "
+                f"{best['leave_by']} for {best['spot']['name']}).")
+        else:
+            branch_c["action"] = (
+                "No GO golden hour in the next 7 days either — rest, "
+                "practise the phrase, and let the agent keep watching.")
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
             "week_plan": week_plan(days),
@@ -1756,6 +1917,10 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
+.contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
+.branch{display:flex;gap:10px;margin-top:10px}
+.branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
+.branch .cond{font-weight:700}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
@@ -1852,6 +2017,13 @@ text-shadow:0 1px 5px rgba(0,0,0,.75)}
 background:linear-gradient(90deg,rgba(255,90,90,.20),rgba(255,209,102,.20),rgba(90,220,140,.18),rgba(90,160,255,.20),rgba(180,110,255,.20));
 border:1px solid rgba(255,255,255,.4)}
 .rainbow .bar{margin:8px 0 6px}.rainbow .bar i{background:linear-gradient(90deg,#ff5a5a,#ffd166,#5adc8c,#5aa0ff,#b46eff)}
+.camera{margin:4px 0 12px;border-radius:16px;padding:13px 15px;line-height:1.55;
+background:rgba(0,0,0,.18);border:1px solid rgba(255,209,102,.45)}
+.camrow{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;padding:7px 0;
+border-bottom:1px solid rgba(255,255,255,.12)}
+.camrow:last-of-type{border-bottom:0}
+.camrow .set{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:640px){.camrow{grid-template-columns:1fr}}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -1916,6 +2088,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
 <div class="rainbow" id="rainbow" aria-live="polite"></div>
+<div class="camera" id="camera" aria-live="polite"></div>
 <ul id="phototips"></ul></div>
 
 <div class="card"><div class="muted">Best window countdown</div>
@@ -1937,6 +2110,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <ol class="plan" id="plan"></ol>
 <div class="kit" id="kit"></div>
 <div class="budget" id="budget"></div>
+<div class="contingency" id="contingency" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -2170,12 +2344,23 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
+ const cam=T.camera;
+ $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
+  `<div class="muted" style="margin-top:4px">${cam.headline}</div>`+
+  cam.rows.map(r=>`<div class="camrow"><span>${r.shot} <span class="muted">${r.time}</span></span>`+
+   `<span><span class="set">${r.settings.text}</span> <span class="muted">· phone: ${r.phone} — ${r.why}</span></span></div>`).join('')+
+  `<div class="muted" style="margin-top:6px">How I got these: ${cam.method}</div>`:'';
  const rb=T.rainbow;
  $('rainbow').innerHTML=rb?`<b>🌈 Turn-around check — ${rb.chance_pct}% rainbow chance (${rb.level})</b>`+
   `<div class="bar"><i style="width:${Math.max(2,rb.chance_pct)}%"></i></div>`+
   `<div>${rb.headline}. ${rb.detail}</div>`+
   `<div class="muted" style="margin-top:4px">${rb.instruction} Check ${rb.check_window}. `+
   `How I got ${rb.chance_pct}%: ${rb.method}.</div>`:'';
+ const cg=T.contingency;
+ $('contingency').innerHTML=cg?`<b>🛟 Plan A / B / C — decided before the sky does</b>`+
+  `<div class="muted" style="margin-top:4px">${cg.headline}</div>`+
+  cg.branches.map(b=>`<div class="branch"><span class="tag">${b.icon} ${b.label}</span>`+
+   `<span><span class="cond">If ${b.condition.charAt(0).toLowerCase()+b.condition.slice(1)}:</span> ${b.action}</span></div>`).join(''):'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -2440,8 +2625,13 @@ async function copyPlan(btn){
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
+  ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
+    ' · Silhouette: '+T.camera.rows[1].settings.text+
+    ' · Afterglow '+T.camera.rows[3].time+': '+T.camera.rows[3].settings.text]:[]),
   ...(T.rainbow&&T.rainbow.chance_pct>=10?[`🌈 Rainbow watch ${T.rainbow.check_window}: ${T.rainbow.chance_pct}% chance facing ${T.rainbow.look_degrees}° ${T.rainbow.look_compass} — ${T.rainbow.headline}`]:[]),
   ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
+  ...(T.contingency?['🛟 '+T.contingency.headline,
+    ...T.contingency.branches.map(b=>`${b.icon} ${b.label} — if ${b.condition.charAt(0).toLowerCase()+b.condition.slice(1)}: ${b.action}`)]:[]),
   ...(T.model_check&&T.model_check.available?['🧪 Second opinion: '+T.model_check.headline]:[]),
   ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
