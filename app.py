@@ -5448,6 +5448,13 @@ border-bottom:1px solid rgba(255,255,255,.12)}
 @media(max-width:640px){.camrow{grid-template-columns:1fr}}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
+:focus-visible{outline:3px solid #ffd166;outline-offset:3px;border-radius:8px}
+.day:focus-visible,.swatch:focus-visible{outline-offset:-3px}
+@media (prefers-reduced-motion:reduce){
+ .sun{animation:none}
+ button:hover,.swatch:hover{transform:none}
+ *{transition:none!important;scroll-behavior:auto!important}
+}
 </style>
 <div class="wrap">
 <h1><span class="sun">🌇</span> Golden Hour Coach</h1>
