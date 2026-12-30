@@ -127,6 +127,47 @@ def sunset_azimuth(d, lat=LAT):
     cos_az = math.sin(decl) / max(0.2, math.cos(math.radians(lat)))
     return round(360 - math.degrees(math.acos(max(-1, min(1, cos_az)))))
 
+def twilight_times(d, lat, sunset_dt):
+    """Golden/blue-hour and twilight phase times from solar geometry.
+
+    Anchored on the forecast sunset (sun at -0.833°), each phase is the
+    moment the sun reaches a standard altitude: golden hour starts at
+    +6°, civil dusk (blue hour ends) at -6°, nautical dusk at -12° and
+    astronomical dusk at -18°. The hour-angle difference from sunset,
+    at 15°/hour, gives the offset — no extra API call, and a phase the
+    sun never reaches (high-latitude summer) is reported as None
+    instead of a made-up time."""
+    decl = math.radians(-23.44 * math.cos(math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    def hour_angle(alt_deg):
+        cos_h = ((math.sin(math.radians(alt_deg)) - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1 or cos_h > 1:
+            return None
+        return math.degrees(math.acos(cos_h))
+    base = hour_angle(-0.833)
+    phases = []
+    for key, label, icon, alt in (
+            ("golden_start", "Golden hour starts", "✨", 6.0),
+            ("sunset", "Sunset", "☀️", -0.833),
+            ("civil_dusk", "Blue hour ends (civil dusk)", "🔵", -6.0),
+            ("nautical_dusk", "Nautical dusk", "⚓", -12.0),
+            ("astronomical_dusk", "Astronomical dusk — true night", "🌌", -18.0)):
+        h = hour_angle(alt)
+        if h is None or base is None:
+            phases.append({"key": key, "label": label, "icon": icon,
+                           "time": None, "minutes_from_sunset": None})
+        else:
+            mins = round((h - base) / 15 * 60)
+            phases.append({"key": key, "label": label, "icon": icon,
+                           "time": f"{sunset_dt + timedelta(minutes=mins):%H:%M}",
+                           "minutes_from_sunset": mins})
+    civil = next(p for p in phases if p["key"] == "civil_dusk")
+    return {"phases": phases,
+            "blue_hour_minutes": civil["minutes_from_sunset"],
+            "note": ("Computed from solar geometry for this latitude and date; "
+                     "a missing phase means the sun never sinks that far tonight.")}
+
 def choose_spot(score, wind, rain, aqi_value, visibility_km):
     """The agent picks tonight's spot from the conditions, not the calendar:
     an exceptional, calm, clear evening earns the hilltop; a strong score
@@ -338,6 +379,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
+        "twilight": twilight_times(d, lat, sunset_dt),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
@@ -792,6 +834,12 @@ transform:translate(-50%,50%);box-shadow:0 0 46px 18px rgba(255,180,70,.55)}
 background:linear-gradient(180deg,rgba(20,8,35,0),rgba(20,8,35,.78))}
 .sky .face{position:absolute;bottom:9px;left:13px;font-size:13px;font-weight:750;
 text-shadow:0 1px 6px rgba(0,0,0,.7)}
+.twilight{margin-top:14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
+.twilight .strip{display:flex;height:14px;border-radius:99px;overflow:hidden;margin:10px 0 8px;
+border:1px solid rgba(255,255,255,.35)}
+.twilight .strip i{display:block;height:100%}
+.twilight .phases{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;line-height:1.5}
+.twilight .phases b{font-variant-numeric:tabular-nums}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -861,7 +909,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <text id="sunriseLabel" x="25" y="136" fill="#fff" text-anchor="middle" font-size="13"></text>
  <text id="sunsetLabel" x="295" y="136" fill="#fff" text-anchor="middle" font-size="13"></text>
 </svg>
-<div class="muted" id="sunpathLabel" style="text-align:center"></div></div>
+<div class="muted" id="sunpathLabel" style="text-align:center"></div>
+<div class="twilight" id="twilight"></div></div>
 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
@@ -985,6 +1034,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
  if(window._heading!=null)showHeading(window._heading);
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
+ renderTwilight();
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
  renderKit();
@@ -1089,6 +1139,27 @@ async function scanCities(btn){
    (failed?` ${failed} ${failed===1?'city':'cities'} could not be scored this time.`:'')+'</p>';
  }
  btn.disabled=false; btn.textContent='🔭 Scan again';
+}
+function renderTwilight(){
+ const tw=T.twilight, box=$('twilight');
+ if(!tw||!tw.phases){box.innerHTML='';return;}
+ const cols={golden_start:'#ffd166',sunset:'#ff7b54',civil_dusk:'#5b7fd4',
+  nautical_dusk:'#2c3e70',astronomical_dusk:'#10162e'};
+ const have=tw.phases.filter(p=>p.minutes_from_sunset!=null);
+ const lo=Math.min(...have.map(p=>p.minutes_from_sunset)),
+       hi=Math.max(...have.map(p=>p.minutes_from_sunset),lo+1);
+ const strip=have.map((p,i)=>{
+  const next=have[i+1]?have[i+1].minutes_from_sunset:hi;
+  const w=Math.max(2,100*(next-p.minutes_from_sunset)/(hi-lo));
+  return `<i style="width:${w}%;background:${cols[p.key]||'#888'}"
+   title="${p.label} ${p.time}"></i>`;}).join('');
+ box.innerHTML='<b>🌆 Twilight timeline</b> <span class="muted">— golden hour to true night, from solar geometry</span>'+
+  `<div class="strip" role="img" aria-label="Twilight phases from golden hour to astronomical dusk">${strip}</div>`+
+  '<div class="phases">'+tw.phases.map(p=>
+   `<span>${p.icon} ${p.label} <b>${p.time||'— tonight the sun never sinks that far'}</b></span>`).join('')+'</div>'+
+  (tw.blue_hour_minutes!=null?
+   `<div class="muted" style="margin-top:6px">🔵 Blue hour lasts about ${tw.blue_hour_minutes} min after sunset — `+
+   'the afterglow sweet spot for city lights against a deep-blue sky.</div>':'');
 }
 function drawSunPath(){
  if(!T||!T.sunrise_iso)return;
