@@ -109,7 +109,7 @@ def _fetch_once(lat, lon, tz_name):
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
                   "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,"
                   "dew_point_2m,relative_humidity_2m,wind_speed_10m,"
-                  "wind_direction_10m,wind_gusts_10m,weather_code",
+                  "wind_direction_10m,wind_gusts_10m,weather_code,snowfall,snow_depth",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -2057,6 +2057,168 @@ def ground_watch(h, di, i, score, az, temp_c, wind_kmh):
                        "puddles at wetness ≥ 2 mm-equivalent, wet ≥ 0.8, "
                        "damp ≥ 0.25 — forecast amounts, not a rain gauge")}
 
+SNOW_CODES = {71, 73, 75, 77, 85, 86}       # WMO snow / snow grains / showers
+FREEZING_CODES = {56, 57, 66, 67}           # freezing drizzle / rain
+
+def snow_watch(h, di, i, score, az, storm_veto=False):
+    """Snow turns the foreground into a reflector and the road into a rink.
+
+    The sky score never sees the white stuff: fresh snow is the best
+    sunset foreground there is (it catches pink light and bounces it
+    into shadows), but it is also where a ride home goes wrong —
+    slush near 0°C, then meltwater refreezing after dark into black
+    ice exactly when the temperature crosses zero. Hourly snowfall,
+    snow depth, temperature and the WMO code decide the state:
+    falling / snow cover / patchy / refreeze risk / none. Exposure
+    compensation is stated because meters underexpose snow into grey.
+    Missing snowfall/depth data reports 'unknown', never assumed
+    bare ground; the thunderstorm veto still leads."""
+    fall = h.get("snowfall") or []
+    depth = h.get("snow_depth") or []
+    temps = h.get("temperature_2m") or []
+    codes = h.get("weather_code") or []
+    if not fall and not depth:
+        return {"state": "unknown", "level": "unknown",
+                "headline": "Snow check unavailable right now.",
+                "detail": ("The forecast carried no snowfall or snow-"
+                           "depth data, so I cannot tell whether the "
+                           "ground is white — check the pavement "
+                           "yourself before riding."),
+                "actions": [], "fresh_today_cm": None,
+                "depth_cm": None, "falling_cm_h": None,
+                "refreeze": None, "exposure_ev": None,
+                "method": "hourly snowfall/snow depth/temperature "
+                          "from the same forecast"}
+    start = di * 24
+    def at(series, j):
+        return series[j] if j < len(series) else None
+    fresh = round(sum(at(fall, j) or 0 for j in range(start, i + 1)), 1)
+    # Snow that fell this morning and melted by afternoon is not a
+    # white foreground — cover/patchy judge the last 6 hours only.
+    fresh_recent = round(sum(at(fall, j) or 0
+                             for j in range(max(start, i - 5), i + 1)), 1)
+    depth_m = at(depth, i)
+    depth_cm = round(depth_m * 100, 1) if depth_m is not None else None
+    falling = at(fall, i) or 0
+    code = at(codes, i)
+    falling_now = falling >= 0.1 or code in SNOW_CODES
+    freezing_now = code in FREEZING_CODES
+    today_temps = [at(temps, j) for j in range(start, i + 1)]
+    today_temps = [t for t in today_temps if t is not None]
+    evening_temps = [at(temps, j) for j in range(i, min(i + 4, len(temps)))]
+    evening_temps = [t for t in evening_temps if t is not None]
+    day_max = max(today_temps) if today_temps else None
+    eve_min = min(evening_temps) if evening_temps else None
+    temp_now = at(temps, i)
+    # Melt-refreeze: a mild day wets the surface, a sub-zero evening
+    # glazes it. Needs moisture to freeze — snow cover, fresh snow,
+    # or freezing precipitation in the code.
+    moisture = (depth_cm or 0) >= 0.5 or fresh >= 0.5 or freezing_now
+    refreeze = bool(moisture and day_max is not None and day_max >= 1
+                    and eve_min is not None and eve_min <= 0)
+    if falling_now or freezing_now:
+        state = "falling"
+    elif (depth_cm or 0) >= 2 or fresh_recent >= 1:
+        state = "cover"
+    elif (depth_cm or 0) >= 0.3 or fresh_recent >= 0.3:
+        state = "patchy"
+    elif refreeze:
+        state = "refreeze"
+    else:
+        state = "none"
+    if storm_veto:
+        level = "veto"
+    elif freezing_now or falling >= 1 or (state == "cover" and refreeze) \
+            or ((depth_cm or 0) >= 5 and temp_now is not None
+                and -1 <= temp_now <= 1):
+        level = "high"
+    elif state in ("falling", "cover", "refreeze") or refreeze:
+        level = "medium"
+    elif state == "patchy":
+        level = "low"
+    else:
+        level = "none"
+    facing = f"{round(az) % 360}° {COMPASS8[round(az / 45) % 8]}"
+    # Snow albedo fools the meter: the brighter/fresher the cover,
+    # the more compensation white needs to stay white.
+    if state in ("cover", "falling") and (fresh_recent >= 1 or (depth_cm or 0) >= 5):
+        exposure_ev = 1.7
+    elif state in ("cover", "falling", "patchy"):
+        exposure_ev = 1.0
+    else:
+        exposure_ev = None
+    facts = (f"{fresh:g} cm of snow forecast from midnight to the "
+             f"sunset hour"
+             + (f", {depth_cm:g} cm lying at sunset"
+                if depth_cm is not None else "")
+             + (f", still falling at ≈ {falling:g} cm/h"
+                if falling_now and falling else "")
+             + (f"; day peaked at {day_max:g}°C, evening falls to "
+                f"{eve_min:g}°C" if day_max is not None
+                and eve_min is not None else ""))
+    actions = []
+    if state == "falling":
+        headline = ("❄️ Snow falling at sunset — backlit flakes and a "
+                    "white foreground, slippery ride.")
+        if score >= 40 and not storm_veto:
+            actions.append({"icon": "📷", "text": (
+                f"Shoot toward {facing} with a fast shutter "
+                f"(1/500 s+) to freeze flakes against the glow, or "
+                f"slow to 1/30 s for streaks; add +{exposure_ev:g} EV "
+                f"so the snow stays white, not grey.")})
+        actions.append({"icon": "🚲", "text": (
+            "Falling snow hides ice and fills ruts: lower tyre "
+            "pressure a touch, brake with both brakes gently, and "
+            "expect the ride home to take longer.")})
+    elif state == "cover":
+        headline = ("❄️ Snow cover at sunset — the ground becomes a "
+                    "reflector for the colour.")
+        if score >= 40 and not storm_veto:
+            actions.append({"icon": "📷", "text": (
+                f"White foreground facing {facing}: add "
+                f"+{exposure_ev:g} EV or the meter turns snow grey; "
+                f"shadows on snow go blue while lit snow goes pink — "
+                f"that contrast is the shot.")})
+        actions.append({"icon": "🚲", "text": (
+            "Packed snow polishes to ice at junctions and on slopes "
+            "— corner upright, unclip early, walk the steep bits.")})
+    elif state == "patchy":
+        headline = "Patchy snow at sunset — white edges, icy patches in the shade."
+        if score >= 40 and not storm_veto:
+            actions.append({"icon": "📷", "text": (
+                f"Patchy white still lifts the foreground: "
+                f"+{exposure_ev:g} EV keeps it bright without "
+                f"blowing the sky.")})
+        actions.append({"icon": "🚲", "text": (
+            "The dangerous bits are the ones that look wet: shaded "
+            "patches and bridge decks freeze first.")})
+    elif state == "refreeze":
+        headline = ("🧊 Melt-refreeze tonight — today's meltwater "
+                    "glazes over after dark.")
+        actions.append({"icon": "🚲", "text": (
+            "Black ice forms as the temperature crosses 0°C: ride "
+            "home before it does if you can, otherwise assume every "
+            "shiny patch is ice and brake in a straight line.")})
+    else:
+        headline = "No snow on the ground — bare foreground, normal grip."
+    if refreeze and state in ("falling", "cover", "patchy"):
+        actions.append({"icon": "🧊", "text": (
+            "And after dark it refreezes: meltwater glazes as the "
+            "temperature crosses 0°C, so the ride home is icier "
+            "than the ride out.")})
+    return {"state": state, "level": level, "headline": headline,
+            "detail": f"Why: {facts}.", "actions": actions,
+            "fresh_today_cm": fresh, "depth_cm": depth_cm,
+            "falling_cm_h": round(falling, 2) if falling else 0,
+            "freezing_precip": freezing_now, "refreeze": refreeze,
+            "exposure_ev": exposure_ev,
+            "method": ("hourly snowfall (cm) and snow depth from "
+                       "midnight to sunset, temperature crossing 0°C "
+                       "after a mild day for melt-refreeze; exposure "
+                       "compensation for snow albedo — forecast "
+                       "amounts, not a ruler in the garden")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -2202,6 +2364,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                            _temps[i] if i < len(_temps) else None, wind)
     _meteor = meteor_watch(h, di, d, lat, twilight, _moon,
                            storm_veto=storm["veto"])
+    _snow = snow_watch(h, di, i, score, az, storm_veto=storm["veto"])
     _aurora = aurora_watch(w.get("_kp"), lat, lon, sunset_dt, twilight,
                            _moon,
                            night_cloud_pct=_meteor.get("night_cloud_pct"),
@@ -2256,7 +2419,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
-        "aurora": _aurora,
+        "aurora": _aurora, "snow": _snow,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2308,8 +2471,13 @@ def briefing(t):
     ground = t.get("ground") or {}
     rainbow = t.get("rainbow") or {}
     meteor = t.get("meteor") or {}
+    snow = t.get("snow") or {}
     if not storm.get("veto") and score >= 40:
-        if glare.get("level") == "high":
+        if snow.get("level") == "high":
+            risk = (" One warning: snow and ice on the road — "
+                    "brake early, corner upright, and the ride "
+                    "home may be icier than the ride out.")
+        elif glare.get("level") == "high":
             risk = (" One warning: you will ride into a low sun — "
                     "sunglasses on, front light early.")
         elif fog.get("level") == "high":
@@ -2385,6 +2553,9 @@ def advice(t):
     me = t.get("meteor") or {}
     if me.get("level") in ("promising", "possible") and not storm.get("veto"):
         out.append(me["headline"])
+    sn = t.get("snow") or {}
+    if sn.get("level") in ("high", "medium") and not storm.get("veto"):
+        out.append(sn["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -2435,6 +2606,12 @@ def photo_tips(t):
                        f"exposures back to back after true night — "
                        f"{me['shower']} at ≈ {me['estimated_per_hour']}/h "
                        f"rewards patience, not single frames.")
+    sn = t.get("snow") or {}
+    if sn.get("state") in ("falling", "cover") and not (t.get("storm") or {}).get("veto"):
+        snow_shot = next((a["text"] for a in sn.get("actions") or []
+                          if a["icon"] == "📷"), None)
+        if snow_shot:
+            tips.insert(1, "❄️ " + snow_shot)
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -2513,6 +2690,11 @@ def kit_list(t):
         add("🔴", "Blanket + red torch",
             f"{me['shower']} after true night — warm and dark-adapted "
             f"beats bright and cold")
+    sn = t.get("snow") or {}
+    if sn.get("state") in ("falling", "cover", "refreeze"):
+        add("🥾", "Waterproof boots + spare gloves",
+            "snow underfoot and a cold ride home; wet gloves "
+            "brake late", sn.get("level") == "high")
     gr = t.get("ground") or {}
     if gr.get("state") == "puddles":
         add("🧦", "Spare socks",
@@ -3031,6 +3213,9 @@ def calendar_feed(result):
                 + ([f"Ground: {d['ground']['headline']}"]
                    if (d.get("ground") or {}).get("state")
                    in ("puddles", "wet") else [])
+                + ([f"Snow: {d['snow']['headline']}"]
+                   if (d.get("snow") or {}).get("level")
+                   in ("high", "medium") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -3266,8 +3451,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -3478,6 +3663,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="ridehome" id="ridehome" aria-live="polite"></div>
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <div class="ground" id="ground" aria-live="polite"></div>
+<div class="snow" id="snow" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -3730,7 +3916,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -3779,6 +3965,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${gr.detail}</div>`+
   (gr.actions&&gr.actions.length?`<ul>`+gr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${gr.method}.</div>`:'';
+ const sn=T.snow;
+ $('snow').innerHTML=sn?`<b>❄️ Snow &amp; ice watch — white foreground, slippery road</b>`+
+  `<div style="margin-top:4px">${sn.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${sn.detail}</div>`+
+  (sn.actions&&sn.actions.length?`<ul>`+sn.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${sn.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -4062,6 +4254,7 @@ async function copyPlan(btn){
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
