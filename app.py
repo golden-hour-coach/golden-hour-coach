@@ -403,7 +403,7 @@ COMPASS8_ZH = ["北", "东北", "东", "东南", "南", "西南", "西", "西北
 def _score_parts(mh, low, rain, vis, low_before):
     return {
         "mid_high_cloud": 35 if 25 <= mh <= 65 else max(0, 35 - abs(mh - 45) // 2),
-        "low_cloud": 25 if low <= 20 else max(0, 25 - (low - 20) // 3),
+        "low_cloud": 25 if low <= 20 else max(0, 25 - (low - 20) * 2 // 3),
         "clear_west": 20 if rain < 20 else max(0, 20 - rain // 5),
         "visibility": 15 if vis >= 15 else max(0, int(vis)),
         # trend: is low cloud clearing into sunset? (was low_before 2h earlier)
@@ -460,6 +460,58 @@ def what_if(score, mh, low, rain, vis, low_before):
     else:
         headline = "No single fix rescues tonight; it would take more than one thing changing."
     return {"headline": headline, "scenarios": scenarios}
+
+def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time):
+    """One number to watch at the pre-sunset re-check.
+
+    Low cloud is the layer that most often seals the west, so scan it
+    0-100% through the exact scoring formula (other layers held at the
+    current forecast) and find the threshold where the call changes.
+    That turns the 60-minutes-before re-check from "look again" into a
+    pre-committed trigger: the agent states in advance what evidence
+    would make it upgrade, downgrade, or admit low cloud alone cannot
+    rescue the evening."""
+    def score_at(low2):
+        return _score_total(_score_parts(mh, low2, rain, vis, low_before),
+                            low2, rain)
+    go = [x for x in range(101) if score_at(x) >= 60]
+    maybe = [x for x in range(101) if score_at(x) >= 40]
+    go_max = max(go) if go else None
+    maybe_max = max(maybe) if maybe else None
+    best = score_at(0)
+    if score >= 60:
+        threshold, target = go_max, "GO"
+        headline = (f"GO holds while the "
+                    f"updated sunset-hour low cloud stays ≤ {threshold}% "
+                    f"(now forecast {low}%). Above that I downgrade the "
+                    f"call before you leave.")
+    elif go_max is not None:
+        threshold, target = go_max, "GO"
+        headline = (f"This flips to GO if "
+                    f"the updated sunset-hour low cloud drops to "
+                    f"≤ {threshold}% (now forecast {low}%). Until then, "
+                    f"don't commit to the ride.")
+    elif score >= 40:
+        threshold, target = maybe_max, "MAYBE"
+        headline = (f"Low cloud alone can't make this a GO — even at 0% "
+                    f"it scores {best}/100. MAYBE holds while low cloud stays "
+                    f"≤ {threshold}% (now forecast {low}%).")
+    elif maybe_max is not None:
+        threshold, target = maybe_max, "MAYBE"
+        headline = (f"This only reaches "
+                    f"MAYBE if low cloud drops to ≤ {threshold}% (now "
+                    f"forecast {low}%); GO is out of reach on low cloud "
+                    f"alone (best {best}/100).")
+    else:
+        threshold, target = None, None
+        headline = (f"No low-cloud outcome rescues this: even at 0% it "
+                    f"scores {best}/100 — no re-check rescue to wait for.")
+    return {"recheck_at": recheck_time, "current_low_pct": low,
+            "threshold_low_pct": threshold, "target_decision": target,
+            "best_score_if_low_clears": best, "headline": headline,
+            "note": ("Threshold from the same scoring formula, holding "
+                     "mid/high cloud, rain and visibility at the current "
+                     "forecast; the re-check re-scores everything.")}
 
 def peak_glow(h, i, sunset_dt, score):
     """The minute the colour should be strongest — not just "sunset".
@@ -700,6 +752,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "moon": moon_tonight(sunset_dt, lat, low, mid, vis, twilight),
         "palette": palette(score, low, mid, high, a[0], vis),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
+        "decision_trigger": decision_trigger(score, mh, low, rain, vis,
+                                             low_before, f"{recheck:%H:%M}"),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
@@ -1485,6 +1539,7 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif ul{list-style:none;padding:0;margin:8px 0 0}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
+.trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
@@ -1683,6 +1738,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
 <div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
 <div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div>
+<div class="trigger" id="trigger" aria-live="polite"></div>
 <div class="whatif"><b>🔀 What would change my mind</b>
 <div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
@@ -1878,6 +1934,8 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<li><span>${s.delta>0?'▲':'▼'} If ${s.label}</span>`+
   `<span class="${s.flips?'flip':''}">${T.score} → ${s.score}/100 · ${s.decision}`+
   `${s.flips?' — flips the call':''}</span></li>`).join('');
+ const dt=T.decision_trigger;
+ $('trigger').innerHTML=dt?`<b>⏰ Recheck trigger — ${dt.recheck_at}</b><div class="muted" style="margin-top:4px">${dt.headline}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
@@ -2143,6 +2201,7 @@ async function copyPlan(btn){
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
+  ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
   ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
