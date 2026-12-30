@@ -2503,6 +2503,188 @@ def optical_watch(sunset_dt, az, low, mid, high, visibility_km, score,
                        "for both horizons since it has no direction")}
 
 
+def sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, visibility_km,
+                   score, aqi_value=None, storm_veto=False):
+    """The disc itself: contact times and the green-flash lottery.
+
+    "Sunset 17:08" hides the best two minutes of the evening. The
+    forecast sunset is the moment the sun's upper limb vanishes —
+    centre 0.833° below the geometric horizon, because refraction
+    lifts the disc by ~34 arcminutes (about its own width) and the
+    semidiameter adds 16 more. From the same hour-angle geometry as
+    the twilight timeline the agent times the whole sinking: one
+    disc-height clear, lower limb touching, half sunk, last sliver —
+    to the second, anchored on the forecast sunset minute (±30 s).
+    How long the disc takes to sink is latitude's signature: ~2 min
+    at the equator, far longer where the sun sets at a shallow angle.
+    The green flash — a 1–2 second green rim on the last sliver,
+    refracted apart like a prism — needs a knife-edge horizon, no
+    low cloud in the way and clean air, so its chance is a capped
+    heuristic from low cloud, visibility and haze; a temperature
+    inversion, which forecasts cannot see, does the rest. Degenerate
+    polar geometry reports 'unknown', never invented contacts, and
+    the thunderstorm veto still wins."""
+    doy = d.timetuple().tm_yday
+    # Apparent diameter breathes with Earth-Sun distance (perihelion
+    # early January): ~0.542° then, ~0.524° at aphelion.
+    diameter = 0.533 * (1 + 0.0167 * math.cos(
+        math.radians(360 / 365 * (doy - 3))))
+    decl = math.radians(-23.44 * math.cos(
+        math.radians(360 / 365 * (doy + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    def hour_angle(alt_deg):
+        cos_h = ((math.sin(math.radians(alt_deg))
+                  - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1 or cos_h > 1:
+            return None
+        return math.degrees(math.acos(cos_h))
+    base = hour_angle(-0.833)
+    def at_alt(alt_deg):
+        h = hour_angle(alt_deg)
+        if h is None or base is None:
+            return None
+        return sunset_dt + timedelta(seconds=(h - base) / 15 * 3600)
+    specs = [
+        ("clear", "One disc-height clear of the horizon", "🌞",
+         -0.833 + 2 * diameter,
+         "last moment the whole disc floats free — frame up by now"),
+        ("first_contact", "Lower limb touches the horizon", "🌅",
+         -0.833 + diameter,
+         "the sinking starts; refraction squashes the disc into an oval"),
+        ("half_sunk", "Half sunk", "🌓", -0.833 + diameter / 2,
+         "centre on the horizon line"),
+        ("last_sliver", "Last sliver — sunset", "🟢", -0.833,
+         "upper limb vanishes; the green flash, if any, is now"),
+    ]
+    contacts = []
+    for key, label, icon, alt, note in specs:
+        t = at_alt(alt)
+        if t is None:
+            contacts = []
+            break
+        contacts.append({"key": key, "label": label, "icon": icon,
+                         "time": f"{t:%H:%M:%S}",
+                         "seconds_from_sunset": round(
+                             (t - sunset_dt).total_seconds()),
+                         "note": note})
+    if not contacts:
+        return {"level": "unknown", "green_flash_chance_pct": 0,
+                "contacts": [], "first_contact": None,
+                "last_sliver": None, "sink_seconds": None,
+                "headline": ("🟢 Sun-disc timing unknown tonight — at "
+                             "this latitude and date the sun does not "
+                             "set cleanly, so there are no honest "
+                             "contact times to give."),
+                "detail": "Why: degenerate solar geometry for the date.",
+                "actions": [],
+                "method": ("hour-angle geometry anchored on the "
+                           "forecast sunset; a phase the sun never "
+                           "reaches is reported, never invented")}
+    first = at_alt(-0.833 + diameter)
+    last = sunset_dt
+    sink_seconds = round((last - first).total_seconds())
+    # Without air the upper limb would vanish with the centre only a
+    # semidiameter down: refraction buys this many extra minutes.
+    no_air = at_alt(-diameter / 2)
+    refraction_minutes = (round((last - no_air).total_seconds() / 60, 1)
+                          if no_air else None)
+    vis = max(0.0, visibility_km)
+    vis_factor = max(0.1, min(1.0, vis / 25))
+    haze = (1.0 if aqi_value is None or aqi_value <= 50
+            else max(0.35, 1 - (aqi_value - 50) / 200))
+    chance = round(min(30, 32 * (1 - low / 100) ** 3 * vis_factor
+                       * haze * (1 - 0.5 * mid / 100)
+                       * (1 - 0.15 * high / 100)))
+    if low >= 50:
+        chance = min(chance, 2)
+    level = ("promising" if chance >= 18 else
+             "possible" if chance >= 9 else
+             "watch" if chance >= 4 else "unlikely")
+    compass = COMPASS8[round(az / 45) % 8]
+    sink_label = (f"{sink_seconds // 60} min {sink_seconds % 60:02d} s"
+                  if sink_seconds >= 60 else f"{sink_seconds} s")
+    if storm_veto and level in ("promising", "possible"):
+        headline = (f"🟢 The disc might flash green at "
+                    f"{contacts[-1]['time']}, but the thunderstorm "
+                    f"veto wins — no horizon-watching outdoors tonight.")
+    elif level == "promising":
+        headline = (f"🟢 Green-flash chance ≈{chance}%: the disc "
+                    f"touches the horizon at {contacts[1]['time']} "
+                    f"facing {az}° {compass} and takes {sink_label} "
+                    f"to sink — watch the last sliver at "
+                    f"{contacts[-1]['time']} for a 1–2 second green rim.")
+    elif level == "possible":
+        headline = (f"🟢 Green flash possible (≈{chance}%): disc "
+                    f"contact {contacts[1]['time']}, last sliver "
+                    f"{contacts[-1]['time']} facing {az}° {compass} — "
+                    f"worth rolling video through the sinking.")
+    elif low >= 50:
+        headline = (f"☁️ The disc itself will likely be swallowed by "
+                    f"low cloud ({low}%) before it reaches the "
+                    f"horizon — tonight's colour is in the cloud, "
+                    f"not the contact times ({contacts[1]['time']}–"
+                    f"{contacts[-1]['time']} behind the lid).")
+    elif level == "watch":
+        headline = (f"🟢 Green flash unlikely but not impossible "
+                    f"(≈{chance}%): if the horizon stays clear, the "
+                    f"disc sinks {contacts[1]['time']}–"
+                    f"{contacts[-1]['time']} facing {az}° {compass}.")
+    else:
+        headline = (f"🌅 Disc contact {contacts[1]['time']}, last "
+                    f"sliver {contacts[-1]['time']} — but haze or "
+                    f"cloud makes a green flash a long shot tonight "
+                    f"(≈{chance}%).")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        actions.append({"icon": "🎥", "text": (
+            f"Start video or burst at {contacts[1]['time']} and keep "
+            f"rolling 30 seconds past {contacts[-1]['time']}: the "
+            f"flash lasts 1–2 seconds and nobody's reflexes catch it "
+            f"on a single frame.")})
+        actions.append({"icon": "🟢", "text": (
+            "Watch the last sliver on your phone screen, not with "
+            "naked eyes, and never through a telephoto without a "
+            "solar filter — the green rim is the prize, not a "
+            "staring contest.")})
+        actions.append({"icon": "🌊", "text": (
+            f"It needs a knife-edge horizon facing {az}° {compass} — "
+            f"open water, a roofline, a ridge. Trees or buildings in "
+            f"the last degree kill it; a few metres of height helps "
+            f"more than any setting.")})
+    elif low >= 50 and not storm_veto:
+        actions.append({"icon": "☁️", "text": (
+            "Skip the disc hunt: frame the cloud edge the light "
+            "leaks under instead, and be ready for a brief gap.")})
+    detail = (f"Why: disc {diameter:.3f}° across tonight, sinking "
+              f"over {sink_label} at this latitude; low {low}% / "
+              f"mid {mid}% / high {high}% cloud, visibility "
+              f"{vis:.0f} km"
+              + (f", US AQI {aqi_value}" if aqi_value is not None
+                 else "")
+              + (f"; refraction lifts the disc by about its own "
+                 f"width, buying ≈{refraction_minutes} extra minutes "
+                 f"of sunset" if refraction_minutes else "")
+              + ".")
+    return {"level": level, "green_flash_chance_pct": chance,
+            "contacts": contacts,
+            "first_contact": contacts[1]["time"],
+            "half_sunk": contacts[2]["time"],
+            "last_sliver": contacts[3]["time"],
+            "sink_seconds": sink_seconds,
+            "disc_diameter_deg": round(diameter, 3),
+            "refraction_extra_minutes": refraction_minutes,
+            "headline": headline, "detail": detail,
+            "actions": actions,
+            "method": ("contact times from hour-angle geometry "
+                       "anchored on the forecast sunset minute "
+                       "(±30 s), disc diameter from the Earth–Sun "
+                       "distance; green-flash chance is a capped "
+                       "heuristic from low cloud, visibility and "
+                       "haze — the temperature inversion that "
+                       "actually bends the light is invisible to "
+                       "the forecast")}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -2652,6 +2834,18 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _baro = barometer_watch(h, i, score, storm_veto=storm["veto"])
     _optical = optical_watch(sunset_dt, az, low, mid, high, vis, score,
                              twilight=twilight, storm_veto=storm["veto"])
+    _disc = sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, vis,
+                           score, aqi_value=a[0],
+                           storm_veto=storm["veto"])
+    if _disc["level"] == "promising" and score >= 40 \
+            and not storm["veto"]:
+        step = {"time": _disc["first_contact"][:5], "icon": "🟢",
+                "text": (f"Disc touches the horizon — last sliver "
+                         f"{_disc['last_sliver']}, green-flash chance "
+                         f"≈{_disc['green_flash_chance_pct']}%")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     _aurora = aurora_watch(w.get("_kp"), lat, lon, sunset_dt, twilight,
                            _moon,
                            night_cloud_pct=_meteor.get("night_cloud_pct"),
@@ -2707,7 +2901,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
-        "optical": _optical,
+        "optical": _optical, "sun_disc": _disc,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2789,6 +2983,12 @@ def briefing(t):
             risk = (f" And do not only face the sun: {_op['best_name']} "
                     f"is promising tonight, about {_op['chance_pct']} "
                     f"percent.")
+        elif (t.get("sun_disc") or {}).get("level") == "promising":
+            _sd = t["sun_disc"]
+            risk = (f" And watch the last sliver at "
+                    f"{_sd['last_sliver']} — a green flash is "
+                    f"possible tonight, about "
+                    f"{_sd['green_flash_chance_pct']} percent.")
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
                     "meteors are on tonight.")
@@ -2871,6 +3071,10 @@ def advice(t):
     if op.get("level") in ("promising", "possible") \
             and not storm.get("veto"):
         out.append(op["headline"])
+    sd = t.get("sun_disc") or {}
+    if sd.get("level") in ("promising", "possible") \
+            and not storm.get("veto"):
+        out.append(sd["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -2946,6 +3150,14 @@ def photo_tips(t):
                            f"{op['best_name']} ≈{op['chance_pct']}% "
                            f"tonight — underexpose ~1 EV and block the "
                            f"disc with a building edge.")
+    sd = t.get("sun_disc") or {}
+    if sd.get("level") == "promising" \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🟢 Green-flash watch: roll video from disc "
+                       f"contact {sd['first_contact']} through the "
+                       f"last sliver {sd['last_sliver']} — the green "
+                       f"rim lasts 1–2 seconds; watch the screen, "
+                       f"never stare at the disc.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -3561,6 +3773,9 @@ def calendar_feed(result):
                 + ([f"Optical: {d['optical']['headline']}"]
                    if (d.get("optical") or {}).get("level")
                    in ("promising", "possible") else [])
+                + ([f"Sun disc: {d['sun_disc']['headline']}"]
+                   if (d.get("sun_disc") or {}).get("level")
+                   in ("promising", "possible") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -3796,8 +4011,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -4014,6 +4229,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="snow" id="snow" aria-live="polite"></div>
 <div class="barometer" id="barometer" aria-live="polite"></div>
 <div class="optical" id="optical" aria-live="polite"></div>
+<div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -4266,7 +4482,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -4338,6 +4554,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${op.detail}</div>`+
   (op.actions&&op.actions.length?`<ul>`+op.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${op.method}.</div>`:'';
+ const sd=T.sun_disc;
+ $('sundisc').innerHTML=sd?`<b>🟢 Sun disc — contact times & the green flash</b>`+
+  `<div style="margin-top:4px">${sd.headline}</div>`+
+  (sd.contacts&&sd.contacts.length?`<ul>`+sd.contacts.map(c=>`<li>${c.icon} <b>${c.time}</b> ${c.label} — ${c.note}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:4px">${sd.detail}</div>`+
+  (sd.actions&&sd.actions.length?`<ul>`+sd.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${sd.method}.</div>`:''; 
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -4624,6 +4847,7 @@ async function copyPlan(btn){
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
