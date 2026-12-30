@@ -908,6 +908,125 @@ def camera_coach(score, low, mid, high, vis, aqi_value, peak):
                        "low-cloud lid and haze. Starting points only — "
                        "check the histogram and bracket.")}
 
+def ride_home(h, i, sunset_dt, best_end, spot, score, twilight, rw, moon):
+    """The leg every sunset plan forgets: getting home in the dark.
+
+    The outbound plan is timed to the minute, yet the return is when it
+    is coldest, darkest and — if the wind fought you out — either a push
+    or a slog. This interpolates the hourly feels-like temperature, rain
+    chance and gusts to the actual departure/arrival minutes, works out
+    which twilight phase each end of the ride falls in, stretches the
+    ride for a homebound headwind, and turns that into a back-by time
+    plus the checks that matter (lights, a layer for the temperature
+    drop since sunset, rain shell, gust handling). A stay-home evening
+    honestly reports that there is no ride home to plan."""
+    hour_start = sunset_dt.replace(minute=0, second=0, microsecond=0)
+    def interp(key, at):
+        arr = h.get(key) or []
+        if not arr:
+            return None
+        x = i + (at - hour_start).total_seconds() / 3600
+        lo = max(0, min(len(arr) - 1, int(math.floor(x))))
+        hi = max(0, min(len(arr) - 1, lo + 1))
+        frac = max(0.0, min(1.0, x - lo))
+        a, b = arr[lo], arr[hi]
+        if a is None and b is None:
+            return None
+        a = b if a is None else a
+        b = a if b is None else b
+        return a + (b - a) * frac
+    depart = best_end
+    home_wind = (rw or {}).get("home") or {}
+    along = home_wind.get("along_kmh", 0)
+    extra = 10 if along >= 20 else 5 if along >= 10 else 0
+    ride_minutes = spot[2] + extra
+    arrive = depart + timedelta(minutes=ride_minutes)
+    feels_sunset = interp("apparent_temperature", sunset_dt)
+    feels_home = interp("apparent_temperature", arrive)
+    drop = (round(feels_sunset - feels_home)
+            if feels_sunset is not None and feels_home is not None else None)
+    rain_vals = [v for v in (interp("precipitation_probability", depart),
+                             interp("precipitation_probability", arrive))
+                 if v is not None]
+    rain = round(max(rain_vals)) if rain_vals else None
+    gust_vals = [v for v in (interp("wind_gusts_10m", depart),
+                             interp("wind_gusts_10m", arrive))
+                 if v is not None]
+    gusts = round(max(gust_vals)) if gust_vals else None
+    phases = {p["key"]: p["minutes_from_sunset"] for p in twilight["phases"]}
+    def darkness(at):
+        off = (at - sunset_dt).total_seconds() / 60
+        if phases.get("astronomical_dusk") is not None and off >= phases["astronomical_dusk"]:
+            return "true night"
+        if phases.get("nautical_dusk") is not None and off >= phases["nautical_dusk"]:
+            return "nautical dusk"
+        if phases.get("civil_dusk") is not None and off >= phases["civil_dusk"]:
+            return "after blue hour"
+        return "blue hour"
+    dark_depart, dark_arrive = darkness(depart), darkness(arrive)
+    if score < 40:
+        return {"applicable": False, "depart": f"{depart:%H:%M}",
+                "headline": ("No ride home to plan — tonight is a window "
+                             "glance, so the warm room is the destination."),
+                "checks": []}
+    checks = []
+    if dark_arrive != "blue hour" or dark_depart != "blue hour":
+        moon_note = (f" Moonlight ({moon['illumination_pct']}% lit) helps "
+                     "on unlit paths." if moon["illumination_pct"] >= 70
+                     else " Little moonlight to help on unlit paths."
+                     if moon["illumination_pct"] <= 20 else "")
+        checks.append({"icon": "🔦", "text": (
+            f"Lights on from the start: you leave in {dark_depart} and "
+            f"arrive in {dark_arrive}.{moon_note}")})
+    else:
+        checks.append({"icon": "🔦", "text": (
+            "Still blue hour when you get back — lights on anyway for "
+            "traffic, but the path itself stays readable.")})
+    if drop is not None and (drop >= 3 or (feels_home is not None and feels_home <= 5)):
+        checks.append({"icon": "🧥", "text": (
+            (f"Feels-like drops {drop}°C from sunset "
+             f"({round(feels_sunset)}°C) to home ({round(feels_home)}°C)"
+             if drop >= 3 else
+             f"It will feel like {round(feels_home)}°C on the way home")
+            + " — pack the layer you will want at the end, not the start.")})
+    elif feels_home is not None:
+        checks.append({"icon": "🌡️", "text": (
+            f"Feels like {round(feels_home)}°C by the time you are home — "
+            "no big temperature cliff tonight.")})
+    if rain is not None and rain >= 30:
+        checks.append({"icon": "🌧️", "text": (
+            f"Rain chance reaches {rain}% on the way home — waterproof "
+            "shell where you can reach it without unpacking.")})
+    if gusts is not None and gusts >= 40:
+        checks.append({"icon": "💨", "text": (
+            f"Gusts to {gusts} km/h in the dark — slow for side streets "
+            "and gaps in hedges.")})
+    if extra:
+        checks.append({"icon": "⏱️", "text": (
+            f"Homebound headwind ({along} km/h) stretches the ride by "
+            f"~{extra} min — already counted in the back-by time.")})
+    elif along <= -10:
+        checks.append({"icon": "🍃", "text": (
+            f"Tailwind home ({abs(along)} km/h push) — enjoy it, but do "
+            "not spend it on speed in the dark.")})
+    headline = (f"Leave the spot at {depart:%H:%M}, back home by "
+                f"{arrive:%H:%M} ({ride_minutes} min ride"
+                + (f", incl. {extra} min headwind allowance" if extra else "")
+                + f") — {dark_depart} out, {dark_arrive} in.")
+    return {"applicable": True, "depart": f"{depart:%H:%M}",
+            "back_by": f"{arrive:%H:%M}", "ride_minutes": ride_minutes,
+            "headwind_extra_minutes": extra,
+            "feels_like_sunset_c": round(feels_sunset) if feels_sunset is not None else None,
+            "feels_like_home_c": round(feels_home) if feels_home is not None else None,
+            "temperature_drop_c": drop,
+            "rain_probability": rain, "gusts_kmh": gusts,
+            "darkness_depart": dark_depart, "darkness_arrive": dark_arrive,
+            "headline": headline, "checks": checks,
+            "note": ("Feels-like, rain and gusts interpolated to your "
+                     "departure/arrival minutes; darkness from the "
+                     "twilight timeline.")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -986,6 +1105,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     dawn_start = sunrise_dt - timedelta(minutes=18)
     dawn_leave = dawn_start - timedelta(minutes=spot[2] + 10)
     rainbow = rainbow_watch(h, i, sunset_dt, az, low, vis)
+    _rw = ride_wind(wind, wind_dir, wind_gust, az, spot[2])
     dawn = {"date": day, "sunrise": w["daily"]["sunrise"][di][11:16],
             "score": sr_score, "compass_degrees": sr_az,
             "compass": COMPASS8[round(sr_az / 45) % 8],
@@ -1024,6 +1144,12 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     _trigger = decision_trigger(score, mh, low, rain, vis, low_before,
                                 f"{recheck:%H:%M}")
     _moon = moon_tonight(sunset_dt, lat, low, mid, vis, twilight)
+    _ride_home = ride_home(h, i, sunset_dt, best_end, spot, score,
+                           twilight, _rw, _moon)
+    if _ride_home["applicable"]:
+        plan.append({"time": _ride_home["back_by"], "icon": "🏡",
+                     "text": (f"Back home — {_ride_home['ride_minutes']} min "
+                              f"ride, { _ride_home['darkness_arrive']}")})
     return {
         "date": day, "sunset": sunset[11:16], "sunrise": w["daily"]["sunrise"][di][11:16],
         "compass_degrees": az, "compass": COMPASS8[round(az / 45) % 8],
@@ -1063,7 +1189,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
-        "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
+        "ride_wind": _rw, "ride_home": _ride_home,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -1917,6 +2043,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
+.ridehome{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -2111,6 +2239,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="kit" id="kit"></div>
 <div class="budget" id="budget"></div>
 <div class="contingency" id="contingency" aria-live="polite"></div>
+<div class="ridehome" id="ridehome" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -2361,6 +2490,11 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${cg.headline}</div>`+
   cg.branches.map(b=>`<div class="branch"><span class="tag">${b.icon} ${b.label}</span>`+
    `<span><span class="cond">If ${b.condition.charAt(0).toLowerCase()+b.condition.slice(1)}:</span> ${b.action}</span></div>`).join(''):'';
+ const rh=T.ride_home;
+ $('ridehome').innerHTML=rh?`<b>🏡 Ride home — the dark leg, planned too</b>`+
+  `<div style="margin-top:4px">${rh.headline}</div>`+
+  (rh.checks&&rh.checks.length?`<ul>`+rh.checks.map(c=>`<li>${c.icon} ${c.text}</li>`).join('')+`</ul>`:'')+
+  (rh.note?`<div class="muted" style="margin-top:6px">${rh.note}</div>`:''):'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -2624,6 +2758,7 @@ async function copyPlan(btn){
   ...(SEL===0&&AUDIT&&AUDIT.pairs?['🪞 Self-audit: '+AUDIT.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
+  ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
