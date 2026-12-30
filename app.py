@@ -733,6 +733,12 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .week{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:10px}
 .day{background:rgba(0,0,0,.18);border-radius:16px;padding:12px;text-align:center}
 .day.best{outline:2px solid #ffd166}.day{cursor:pointer}.day.sel{background:rgba(255,209,102,.35)}.day b{font-size:26px;display:block}
+.cityrow{display:grid;grid-template-columns:110px 1fr 118px;gap:12px;align-items:center;
+padding:9px 0;border-bottom:1px solid rgba(255,255,255,.12)}
+.cityrow:last-child{border-bottom:0}.cityrow .bar{margin:0}
+.cityrow.best .cityname{color:#ffd166;font-weight:800}
+.cityrow .citymeta{text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:640px){.cityrow{grid-template-columns:84px 1fr 96px}}
 button{background:#fff;color:#7a2e5a;border:0;border-radius:99px;padding:11px 20px;font-weight:750;cursor:pointer;font-size:15px}
 button:hover{transform:translateY(-1px)}
 button:disabled{opacity:.45;cursor:default;transform:none}
@@ -875,6 +881,13 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
 <div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
+
+<div class="card"><h3>🌍 Tonight elsewhere <span class="muted" style="font-size:13px">— the same sky, scored in four cities</span></h3>
+<p class="muted" style="margin-top:0">Curious who gets the best sunset tonight? The agent scores
+London, New York, Tokyo and Sydney with the exact same formula and ranks them —
+each city's own local date and sunset time, nothing about you involved.</p>
+<p><button id="scanbtn" onclick="scanCities(this)">🔭 Scan tonight's skies</button></p>
+<div id="cityscan" aria-live="polite"></div></div>
 
 <div class="card"><h3>🏎️ F1 phrase for the ride</h3>
 <p class="phrase" id="phrase"></p><p class="muted" id="phrase2"></p>
@@ -1049,6 +1062,34 @@ function useMyLocation(btn){mark(btn);
   LOC='?'+new URLSearchParams({lat,lon,tz,label:'Your location'}); load();
  },()=>{$('locstatus').textContent='Location permission declined — pick a city instead.';},
  {timeout:10000});}
+const SCAN_CITIES=[['London',51.51,-0.13,'Europe/London'],
+ ['New York',40.71,-74.01,'America/New_York'],
+ ['Tokyo',35.68,139.69,'Asia/Tokyo'],
+ ['Sydney',-33.87,151.21,'Australia/Sydney']];
+async function scanCities(btn){
+ btn.disabled=true; $('cityscan').innerHTML='<p class="muted">Scoring four skies…</p>';
+ const settled=await Promise.allSettled(SCAN_CITIES.map(async([label,lat,lon,tz])=>{
+  const r=await fetch('/api/today?'+new URLSearchParams({lat,lon,tz,label}));
+  if(!r.ok)throw new Error(label);
+  const j=await r.json();
+  return {label,score:j.today.score,sunset:j.today.sunset,date:j.today.date,
+          call:j.agent_call?j.agent_call.decision:''};
+ }));
+ const rows=settled.filter(s=>s.status==='fulfilled').map(s=>s.value)
+                   .sort((a,b)=>b.score-a.score);
+ const failed=settled.length-rows.length;
+ if(!rows.length){
+  $('cityscan').innerHTML='<p class="muted">⚠️ The scan came back empty — weather data is taking a break. Try again in a bit.</p>';
+ }else{
+  $('cityscan').innerHTML=rows.map((c,i)=>
+   `<div class="cityrow${i===0?' best':''}"><span class="cityname">${i===0?'🏆 ':''}${c.label}</span>`+
+   `<span class="bar"><i style="width:${c.score}%"></i></span>`+
+   `<span class="citymeta"><b>${c.score}</b>/100 · ${c.call} · 🌇 ${c.sunset}</span></div>`).join('')+
+   `<p class="muted" style="margin:10px 0 0">Best sky tonight: <b>${rows[0].label}</b> (${rows[0].score}/100, sunset ${rows[0].sunset} local, ${rows[0].date}).`+
+   (failed?` ${failed} ${failed===1?'city':'cities'} could not be scored this time.`:'')+'</p>';
+ }
+ btn.disabled=false; btn.textContent='🔭 Scan again';
+}
 function drawSunPath(){
  if(!T||!T.sunrise_iso)return;
  const sr=new Date(T.sunrise_iso), ss=new Date(T.sunset_iso),
