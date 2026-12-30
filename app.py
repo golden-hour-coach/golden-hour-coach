@@ -266,6 +266,190 @@ def moon_tonight(sunset_dt, lat, low, mid, visibility_km, twilight):
             "verdict": verdict,
             "note": "Computed from the 29.53-day lunar cycle; no extra API call."}
 
+def _moon_altaz(dt_utc, lat, lon):
+    """Moon altitude/azimuth (degrees) at a UTC instant, low precision.
+
+    Simplified lunar theory (mean longitude + the main periodic term,
+    ecliptic latitude from the argument of latitude) is good to a few
+    tenths of a degree — plenty for a rise time to the nearest few
+    minutes and a compass bearing. No extra API call."""
+    jd = dt_utc.timestamp() / 86400 + 2440587.5
+    t = (jd - 2451545.0) / 36525
+    l_prime = (218.3164477 + 481267.88123421 * t) % 360
+    m_prime = math.radians((134.9633964 + 477198.8675055 * t) % 360)
+    f_arg = math.radians((93.2720950 + 483202.0175233 * t) % 360)
+    ecl_lon = math.radians(l_prime + 6.289 * math.sin(m_prime))
+    ecl_lat = math.radians(5.128 * math.sin(f_arg))
+    eps = math.radians(23.4392911)
+    ra = math.atan2(math.sin(ecl_lon) * math.cos(eps)
+                    - math.tan(ecl_lat) * math.sin(eps),
+                    math.cos(ecl_lon))
+    dec = math.asin(max(-1, min(1, math.sin(ecl_lat) * math.cos(eps)
+                                + math.cos(ecl_lat) * math.sin(eps)
+                                * math.sin(ecl_lon))))
+    gmst = (280.46061837 + 360.98564736629 * (jd - 2451545.0)) % 360
+    hour = math.radians((gmst + lon - math.degrees(ra)) % 360)
+    phi = math.radians(lat)
+    alt = math.asin(max(-1, min(1, math.sin(dec) * math.sin(phi)
+                                + math.cos(dec) * math.cos(phi)
+                                * math.cos(hour))))
+    az = math.atan2(math.sin(hour),
+                    math.cos(hour) * math.sin(phi)
+                    - math.tan(dec) * math.cos(phi))
+    return math.degrees(alt), (math.degrees(az) + 180) % 360
+
+
+def moonrise_watch(sunset_dt, lat, lon, az, low, mid, moon, score,
+                   storm_veto=False):
+    """The second golden hour: a near-full moon rising as the sun sets.
+
+    Phase alone never said when the moon appears. A full moon rises
+    opposite the setting sun, so the best evenings of the month are
+    double features — fire cloud one way, a huge amber moon the other
+    — and they are missed by everyone who only faces west. The agent
+    scans the moon's altitude across the evening (simplified lunar
+    theory, no extra API call), finds the moonrise nearest sunset and
+    its compass bearing, and judges the pairing against illumination
+    and forecast cloud. Moonrise is the upper limb on the horizon:
+    centre altitude ≈ +0.125° once refraction, semidiameter and
+    parallax are netted. A moon already up at sunset is reported as
+    the ride-home light it is; a thin or late moon says so plainly.
+    The thunderstorm veto still wins."""
+    horizon = 0.125
+    start = sunset_dt - timedelta(hours=14)
+    steps = int(30 * 60 / 5)  # 5-minute scan, sunset-14h .. sunset+16h
+    samples = []
+    for k in range(steps + 1):
+        dt = start + timedelta(minutes=5 * k)
+        alt, maz = _moon_altaz(dt.astimezone(timezone.utc), lat, lon)
+        samples.append((dt, alt, maz))
+    events = []  # (kind, dt, azimuth) refined by bisection
+    for (dt0, alt0, _), (dt1, alt1, _) in zip(samples, samples[1:]):
+        if (alt0 - horizon) * (alt1 - horizon) >= 0:
+            continue
+        lo_t, hi_t = dt0, dt1
+        for _ in range(24):
+            mid_t = lo_t + (hi_t - lo_t) / 2
+            alt_m, _ = _moon_altaz(mid_t.astimezone(timezone.utc), lat, lon)
+            if (alt_m - horizon) * (alt0 - horizon) <= 0:
+                hi_t = mid_t
+            else:
+                lo_t = mid_t
+        when = lo_t + (hi_t - lo_t) / 2
+        _, maz = _moon_altaz(when.astimezone(timezone.utc), lat, lon)
+        events.append(("rise" if alt1 > alt0 else "set", when, maz))
+    rises = [e for e in events if e[0] == "rise"]
+    sets = [e for e in events if e[0] == "set"]
+    rise = min(rises, key=lambda e: abs((e[1] - sunset_dt).total_seconds()),
+               default=None)
+    moonset = min(sets, key=lambda e: abs((e[1] - sunset_dt).total_seconds()),
+                  default=None)
+    alt_sunset, az_sunset = _moon_altaz(
+        sunset_dt.astimezone(timezone.utc), lat, lon)
+    illum = moon["illumination_pct"]
+    cloud = max(low, mid)
+    rise_min = (round((rise[1] - sunset_dt).total_seconds() / 60)
+                if rise else None)
+    antisolar = (az + 180) % 360
+    offset = (abs((rise[2] - antisolar + 180) % 360 - 180)
+              if rise else None)
+    if rise and -30 <= rise_min <= 60 and illum >= 60 and cloud < 75:
+        level = "golden"
+    elif rise and -90 <= rise_min <= 120 and illum >= 40 and cloud < 85:
+        level = "possible"
+    elif alt_sunset >= 5 and illum >= 30:
+        level = "evening"
+    elif rise and 60 < rise_min <= 360 and illum >= 40:
+        level = "late"
+    else:
+        level = "quiet"
+    def fmt(e):
+        return f"{e[1]:%H:%M}" if e else None
+    def bearing(e):
+        return round(e[2]) % 360 if e else None
+    rise_day = (" (next day)" if rise and rise[1].date() > sunset_dt.date()
+                else " (previous day)" if rise
+                and rise[1].date() < sunset_dt.date() else "")
+    rise_txt = (f"moonrise {fmt(rise)}{rise_day} facing {bearing(rise)}° "
+                f"{COMPASS8[round(rise[2] / 45) % 8]}"
+                if rise else "no moonrise near tonight")
+    when_txt = ("at sunset" if rise_min == 0 else
+                f"{abs(rise_min)} min {'after' if rise_min > 0 else 'before'} sunset"
+                if rise_min is not None else "")
+    if storm_veto and level in ("golden", "possible"):
+        headline = (f"🌕 A {illum}%-lit {rise_txt} ({when_txt}) would "
+                    f"pair with the sunset — but the thunderstorm veto "
+                    f"wins; watch it from indoors if the sky clears.")
+    elif level == "golden":
+        headline = (f"🌕 Double golden hour: {rise_txt}, {when_txt} — "
+                    f"a {illum}%-lit moon climbing opposite the sunset "
+                    f"while the afterglow burns. Face both ways tonight.")
+    elif level == "possible":
+        headline = (f"🌕 Moonrise worth planning around: {rise_txt}, "
+                    f"{when_txt}, {illum}% lit — turn around after the "
+                    f"afterglow peaks.")
+    elif level == "evening":
+        headline = (f"🌕 The {illum}%-lit moon is already "
+                    f"{round(alt_sunset)}° up at sunset facing "
+                    f"{round(az_sunset) % 360}° "
+                    f"{COMPASS8[round(az_sunset / 45) % 8]} — moonlight "
+                    f"for the ride home.")
+    elif level == "late":
+        headline = (f"🌕 {rise_txt.capitalize()}, {when_txt} "
+                    f"({illum}% lit) — too late to pair with the "
+                    f"afterglow, a bonus only if you stay out.")
+    elif illum < 25:
+        headline = (f"🌑 A thin {illum}%-lit moon tonight — no moonrise "
+                    f"show to plan around ({rise_txt}).")
+    else:
+        headline = (f"🌕 No moonrise pairing tonight: {rise_txt}"
+                    + (f", {when_txt}" if when_txt else "")
+                    + f", {illum}% lit — the sunset keeps the stage.")
+    facts = (f"{moon['phase']}, {illum}% lit; moon "
+             f"{round(alt_sunset)}° up at sunset"
+             + (f"; {rise_txt} ({when_txt}, "
+                f"{round(offset)}° off the antisolar point)"
+                if rise else "")
+             + (f"; moonset {fmt(moonset)}" if moonset else "")
+             + f"; low/mid cloud {low}%/{mid}%")
+    if cloud >= 75 and level in ("golden", "possible"):
+        facts += " — cloud may swallow the moon's first minutes"
+    actions = []
+    if level in ("golden", "possible") and not storm_veto:
+        actions = [
+            {"icon": "🧭", "text": (
+                f"Pick a spot with both horizons: sunset {round(az) % 360}° "
+                f"{COMPASS8[round(az / 45) % 8]} one way, moonrise "
+                f"{bearing(rise)}° {COMPASS8[round(rise[2] / 45) % 8]} "
+                f"the other — a lakeshore or ridge beats a west-only wall.")},
+            {"icon": "📷", "text": (
+                "The moon looks largest in its first 15 minutes, amber "
+                "and huge against foreground silhouettes: longest lens "
+                "you have, expose for the moon's surface, not the sky, "
+                "or it blows out to a white disc.")},
+            {"icon": "🔁", "text": (
+                "Shoot the afterglow first, then turn: the moon only "
+                "gets higher and smaller-looking, while the colour "
+                "behind you is gone in minutes.")}]
+    return {"level": level, "moonrise": fmt(rise),
+            "moonrise_degrees": bearing(rise),
+            "moonrise_compass": (COMPASS8[round(rise[2] / 45) % 8]
+                                 if rise else None),
+            "minutes_from_sunset": rise_min,
+            "moonset": fmt(moonset),
+            "altitude_at_sunset_deg": round(alt_sunset),
+            "azimuth_at_sunset_deg": round(az_sunset) % 360,
+            "antisolar_offset_deg": round(offset) if offset is not None else None,
+            "illumination_pct": illum,
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions,
+            "method": ("simplified lunar theory scanned across the "
+                       "evening (rise = upper limb on the horizon, "
+                       "centre ≈ +0.125°), judged against illumination "
+                       "and forecast cloud; good to a few minutes and "
+                       "a compass point, no extra API call")}
+
+
 # name, peak (month, day), active days before/after peak, ZHR, radiant,
 # favoured hemisphere, activity width (sigma, days), character note.
 # Peak dates drift by a day or so year to year — labelled approximate.
@@ -3863,6 +4047,19 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _dark = dark_sky_watch(h, di, sunset_dt, lat, lon, low, mid, high,
                            vis, twilight, _moon,
                            storm_veto=storm["veto"])
+    _moonrise = moonrise_watch(sunset_dt, lat, lon, az, low, mid, _moon,
+                               score, storm_veto=storm["veto"])
+    if _moonrise["level"] in ("golden", "possible") and score >= 40 \
+            and not storm["veto"] and _moonrise["moonrise"]:
+        step = {"time": _moonrise["moonrise"], "icon": "🌕",
+                "text": (f"Turn around: moonrise facing "
+                         f"{_moonrise['moonrise_degrees']}° "
+                         f"{_moonrise['moonrise_compass']} "
+                         f"({_moonrise['illumination_pct']}% lit) — "
+                         f"double golden hour")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     if _dark["level"] == "promising" and score >= 40 \
             and not storm["veto"] and _dark["true_night_at"] \
             and _dark["true_night_at"] > sunset[11:16]:
@@ -3926,7 +4123,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
         "uv": _uv, "thermal": _thermal, "daylight": _daylight,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
-        "dark_sky": _dark,
+        "dark_sky": _dark, "moonrise": _moonrise,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -4018,6 +4215,12 @@ def briefing(t):
             _pl = t["planets"]
             risk = (f" And stay past the afterglow for "
                     f"{_pl['best']}, tonight's planet.")
+        elif (t.get("moonrise") or {}).get("level") == "golden":
+            _mr = t["moonrise"]
+            risk = (f" And it is a double golden hour: turn around at "
+                    f"{_mr['moonrise']} for the moonrise facing "
+                    f"{_mr['moonrise_degrees']} degrees "
+                    f"{_mr['moonrise_compass']}.")
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
                     "meteors are on tonight.")
@@ -4075,6 +4278,14 @@ def advice(t):
         out.append("Skip the trip today; save the ride for a better sky.")
     if t["us_aqi"] is not None and t["us_aqi"] > 100:
         out.append(f"Air is {t['aqi_label']} (US AQI {t['us_aqi']}) — keep the ride easy.")
+    mr = t.get("moonrise") or {}
+    if mr.get("level") in ("golden", "possible") \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🌕 Moonrise shot {mr['moonrise']}: turn your "
+                       f"back to the afterglow and shoot "
+                       f"{mr['moonrise_degrees']}° {mr['moonrise_compass']} "
+                       f"on your longest lens — the first 15 minutes "
+                       f"look largest; expose for the moon's surface.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         out.append(f"🌈 {rb['headline']}: face {rb['look_degrees']}° "
@@ -4130,6 +4341,10 @@ def advice(t):
     if dk.get("level") in ("promising", "possible") \
             and not storm.get("veto"):
         out.append(dk["headline"])
+    mr = t.get("moonrise") or {}
+    if mr.get("level") in ("golden", "possible") \
+            and not storm.get("veto"):
+        out.append(mr["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -4874,6 +5089,9 @@ def calendar_feed(result):
                 + ([f"Dark sky: {d['dark_sky']['headline']}"]
                    if (d.get("dark_sky") or {}).get("level")
                    in ("promising", "possible") else [])
+                + ([f"Moonrise: {d['moonrise']['headline']}"]
+                   if (d.get("moonrise") or {}).get("level")
+                   in ("golden", "possible") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -5109,8 +5327,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky,.moonrise{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul,.moonrise ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -5333,6 +5551,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="planets" id="planets" aria-live="polite"></div>
 <div class="darksky" id="darksky" aria-live="polite"></div>
+<div class="moonrise" id="moonrise" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -5585,7 +5804,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -5703,6 +5922,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${dk.detail}</div>`+
   (dk.actions&&dk.actions.length?`<ul>`+dk.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${dk.method}.</div>`:'';
+ const mr=T.moonrise;
+ $('moonrise').innerHTML=mr?`<b>🌕 Moonrise coach — the second golden hour</b>`+
+  `<div style="margin-top:4px">${mr.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${mr.detail}</div>`+
+  (mr.actions&&mr.actions.length?`<ul>`+mr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${mr.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -5995,6 +6220,7 @@ async function copyPlan(btn){
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.dark_sky&&['promising','possible'].includes(T.dark_sky.level)?['🔭 '+T.dark_sky.headline+' '+T.dark_sky.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.moonrise&&['golden','possible','evening'].includes(T.moonrise.level)?['🌕 '+T.moonrise.headline+' '+T.moonrise.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
