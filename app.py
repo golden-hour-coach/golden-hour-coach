@@ -359,6 +359,98 @@ def palette(score, low, mid, high, aqi_value, visibility_km):
                      "edit or a design palette.")}
 
 
+def colour_clock(d, lat, sunset_dt, score, low, mid, high, peak):
+    """The evening as a clock of colours, not a single sunset minute.
+
+    Colour follows the sun's altitude, so each phase is anchored on a
+    standard solar altitude and timed with the same hour-angle maths as
+    the twilight timeline: gold while the disc is up, honey as it
+    touches down, ember at sunset, then the coral/magenta afterglow as
+    the sun lights the cloud canvas from below, violet, and finally
+    blue hour. Saturation follows the score, a real mid/high canvas
+    pushes the magenta phase pinker, and low cloud darkens everything
+    after sunset. The predicted peak-glow minute is marked in whichever
+    phase it lands, so "don't leave at sunset" becomes "stay for the
+    magenta phase at HH:MM". A phase the sun never reaches at this
+    latitude tonight is omitted, never invented."""
+    decl = math.radians(-23.44 * math.cos(
+        math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    def hour_angle(alt_deg):
+        cos_h = ((math.sin(math.radians(alt_deg))
+                  - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1 or cos_h > 1:
+            return None
+        return math.degrees(math.acos(cos_h))
+    base = hour_angle(-0.833)
+    s = score / 100
+    canvas = max(mid, high) / 100
+    # key, label, icon, sun altitude, vivid colour, muted colour, photo tip
+    specs = [
+        ("gold", "Golden", "✨", 6.0, (255, 190, 80), (176, 168, 150),
+         "long shadows, warm skin tones — portraits first"),
+        ("honey", "Honey", "🍯", 2.0, (255, 150, 60), (168, 150, 132),
+         "the disc drops toward the horizon — silhouettes sharpen"),
+        ("ember", "Ember", "🔥", -0.833, (247, 110, 60), (158, 140, 130),
+         "sunset itself — horizon colour at its warmest"),
+        ("magenta", "Magenta", "💗", -2.5, (232, 72, 120), (150, 128, 134),
+         "cloud canvas lit from below — the fire-cloud phase"),
+        ("violet", "Violet", "💜", -4.5, (110, 70, 160), (118, 112, 130),
+         "colour cools fast — last saturated sky, city lights on"),
+        ("blue", "Blue hour", "🔵", -6.0, (52, 80, 150), (96, 104, 122),
+         "even blue light — reflections and lit windows balance"),
+    ]
+    phases = []
+    for key, label, icon, alt, vivid, muted, tip in specs:
+        h = hour_angle(alt)
+        if h is None or base is None:
+            continue
+        mins = round((h - base) / 15 * 60)
+        colour = _mix_rgb(muted, vivid, s)
+        if key == "magenta":
+            colour = _mix_rgb(colour, (255, 150, 185), 0.35 * canvas * s)
+        if alt < 0:  # low cloud eats the afterglow first
+            colour = _mix_rgb(colour, (58, 50, 70), 0.4 * low / 100)
+        phases.append({"key": key, "label": label, "icon": icon,
+                       "sun_altitude_deg": alt,
+                       "time": f"{sunset_dt + timedelta(minutes=mins):%H:%M}",
+                       "minutes_from_sunset": mins,
+                       "hex": _hex(colour), "tip": tip,
+                       "is_peak_phase": False})
+    peak_phase = None
+    for idx, p in enumerate(phases):
+        nxt = phases[idx + 1]["minutes_from_sunset"] \
+            if idx + 1 < len(phases) else None
+        if p["minutes_from_sunset"] <= peak["offset_minutes"] and \
+                (nxt is None or peak["offset_minutes"] < nxt):
+            p["is_peak_phase"] = True
+            peak_phase = p
+    magenta = next((p for p in phases if p["key"] == "magenta"), None)
+    if score >= 60 and magenta:
+        headline = (f"Stay for the magenta phase at {magenta['time']} — "
+                    f"peak glow ≈ {peak['peak_time']} lands in the "
+                    f"{peak_phase['label'].lower()} phase"
+                    + (", after most people have left."
+                       if peak_phase["minutes_from_sunset"] > 0 else "."))
+    elif score >= 40 and magenta:
+        headline = (f"A modest sky still turns: magenta ≈ "
+                    f"{magenta['time']}, peak glow ≈ {peak['peak_time']} "
+                    f"({peak_phase['label'].lower()} phase).")
+    elif phases:
+        headline = ("Colours stay muted tonight — the clock still runs "
+                    f"({phases[0]['label'].lower()} {phases[0]['time']} → "
+                    f"{phases[-1]['label'].lower()} {phases[-1]['time']}), "
+                    "just without the saturation.")
+    else:
+        headline = "Colour phases unavailable for this latitude tonight."
+    return {"phases": phases, "headline": headline,
+            "peak_phase": peak_phase["key"] if peak_phase else None,
+            "magenta_at": magenta["time"] if magenta else None,
+            "note": ("Phase times from solar altitude (gold +6° → blue "
+                     "hour −6°); saturation from tonight's score, cloud "
+                     "canvas and low cloud — a prediction, not a promise.")}
+
 def ride_wind(wind, direction, gusts, az, ride_minutes):
     """Headwind or tailwind on each leg of the ride, from wind direction.
 
@@ -1434,6 +1526,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "twilight": twilight, "dawn": dawn,
         "moon": _moon,
         "palette": palette(score, low, mid, high, a[0], vis),
+        "colour_clock": colour_clock(d, lat, sunset_dt, score, low, mid,
+                                     high, peak),
         "storm": storm,
         "what_if": what_if(score, mh, low, rain, vis, low_before,
                            storm_veto=storm["veto"]),
@@ -2419,6 +2513,13 @@ text-shadow:0 1px 5px rgba(0,0,0,.75)}
 .swatch b{display:block;font-size:13px}
 .swatch:hover{transform:translateY(-2px)}
 @media(max-width:640px){.palette{flex-wrap:wrap}.swatch{min-width:29%}}
+.colourclock{margin-top:14px}
+.ccstrip{display:flex;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,.35)}
+.ccphase{flex:1;padding:26px 4px 7px;text-align:center;font-size:11.5px;line-height:1.4;
+text-shadow:0 1px 5px rgba(0,0,0,.8);min-width:0}
+.ccphase b{display:block;font-size:12.5px;white-space:nowrap}
+.ccphase.peak{box-shadow:inset 0 0 0 2.5px #fff}
+@media(max-width:640px){.ccstrip{flex-wrap:wrap}.ccphase{min-width:31%}}
 .budget{margin:4px 0 14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
 .budgetbtns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .budgetbtns button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.5);font-size:14px;padding:8px 16px}
@@ -2503,7 +2604,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <div class="horizon"></div><div class="face" id="skyFace"></div></div>
 <div class="muted" id="skyCaption" style="margin-top:10px"></div>
 <div class="palette" id="palette" role="group" aria-label="Predicted sunset colour palette, tap a swatch to copy its hex"></div>
-<div class="muted" id="paletteNote" style="margin-top:8px"></div></div>
+<div class="muted" id="paletteNote" style="margin-top:8px"></div>
+<div class="colourclock" id="colourclock" aria-live="polite"></div></div>
 
 <div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
 <div class="rainbow" id="rainbow" aria-live="polite"></div>
@@ -2649,6 +2751,17 @@ function renderPalette(){
   `onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();copyHex(this,'${s.hex}')}"`+
   `><b>${s.name}</b>${s.tone}<br>${s.hex}</div>`).join('');
  $('paletteNote').textContent='🎨 Tonight’s predicted palette — '+p.note;
+ renderColourClock();
+}
+function renderColourClock(){
+ const cc=T.colour_clock, box=$('colourclock');
+ if(!cc||!cc.phases||!cc.phases.length){box.innerHTML='';return;}
+ box.innerHTML='<b>🕰️ Afterglow colour clock</b> <span class="muted">— the evening in phases, not one sunset minute</span>'+
+  '<div class="ccstrip" role="img" aria-label="Colour phases tonight: '+
+  cc.phases.map(x=>x.label+' '+x.time).join(', ')+'">'+
+  cc.phases.map(x=>`<div class="ccphase${x.is_peak_phase?' peak':''}" style="background:${x.hex}" title="${x.time} · ${x.tip}"><b>${x.icon} ${x.label}</b>${x.time}${x.is_peak_phase?'<br>🔥 peak glow':''}</div>`).join('')+'</div>'+
+  `<div style="margin-top:6px">${cc.headline}</div>`+
+  `<div class="muted">${cc.note}</div>`;
 }
 async function copyHex(el,hex){
  try{await navigator.clipboard.writeText(hex);
@@ -3076,6 +3189,7 @@ async function copyPlan(btn){
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
+  ...(T.colour_clock?['🕰️ Colour clock: '+T.colour_clock.phases.map(x=>x.label+' '+x.time).join(' → ')+'. '+T.colour_clock.headline]:[]),
   ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
   ...(WEEKPLAN?[`🗓️ Week planner: ${WEEKPLAN.headline}`]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
