@@ -108,7 +108,7 @@ def _fetch_once(lat, lon, tz_name):
         "latitude": lat, "longitude": lon, "timezone": tz_name,
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
                   "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,wind_speed_10m,"
-                  "wind_direction_10m,wind_gusts_10m",
+                  "wind_direction_10m,wind_gusts_10m,weather_code",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -513,7 +513,96 @@ def _score_total(parts, low, rain):
 def _decision(score):
     return "GO" if score >= 60 else "MAYBE" if score >= 40 else "SKIP"
 
-def what_if(score, mh, low, rain, vis, low_before):
+STORM_CODES = {95: "thunderstorm", 96: "thunderstorm with slight hail",
+               99: "thunderstorm with heavy hail"}
+
+def storm_watch(h, i, event="sunset"):
+    """Lightning outranks colour: the safety veto.
+
+    The score only ever saw cloud, rain probability and visibility, so a
+    dramatic storm sky could earn a GO and send someone cycling into a
+    thunderstorm. Now the hourly WMO weather code is checked around the
+    event: a thunderstorm (95/96/99) in the core window — the hour
+    before, the event hour, the hour after, which covers the ride out,
+    the viewing and the ride home — caps the score at 39 (SKIP) however
+    good the sky looks, and the uncapped sky score is kept visible so
+    the veto is transparent, not a fudge. A storm only in the outer
+    hours is a watch, not a veto: timing matters, so the re-check
+    decides. No weather-code data means no veto and an honest 'unknown',
+    never an assumed all-clear."""
+    codes = h.get("weather_code") or []
+    times = h.get("time") or []
+    entries = []
+    for j in range(max(0, i - 2), min(len(codes), i + 3)):
+        code = codes[j]
+        if code in STORM_CODES:
+            entries.append({"offset_hours": j - i,
+                            "time": times[j][11:16] if j < len(times) else None,
+                            "code": code, "label": STORM_CODES[code],
+                            "core": abs(j - i) <= 1})
+    core = [e for e in entries if e["core"]]
+    outer = [e for e in entries if not e["core"]]
+    known = any(c is not None for c in codes[max(0, i - 2):i + 3])
+    if core:
+        level = "veto"
+        storm_times = ", ".join(e["time"] for e in core if e["time"])
+        hail = any(e["code"] in (96, 99) for e in core)
+        last_j = i + core[-1]["offset_hours"]
+        earliest_out = None
+        try:
+            # Standard lightning guidance: wait 30 minutes after the
+            # last thunder. The forecast only resolves hours, so count
+            # from the end of the last storm hour, then add the 30.
+            earliest_out = (datetime.fromisoformat(times[last_j])
+                            + timedelta(minutes=90)).strftime("%H:%M")
+        except Exception:
+            pass
+        headline = (f"⛈️ Thunderstorm{' with hail' if hail else ''} forecast "
+                    f"around {event} ({storm_times}) — safety veto: stay in, "
+                    "whatever the sky score says.")
+        detail = ("Lightning beats colour every time, so I cap this at "
+                  "39/100 (SKIP): no ride out, no hilltop, no lakeside. "
+                  "Watch from indoors"
+                  + (f", and don't head out before {earliest_out} — and then "
+                     "only if no thunder has been heard for 30 minutes."
+                     if earliest_out else "."))
+    elif outer:
+        level = "watch"
+        storm_times = ", ".join(e["time"] for e in outer if e["time"])
+        when = ("earlier" if outer[0]["offset_hours"] < 0 else "later")
+        headline = (f"⛈️ Thunderstorm forecast {when} ({storm_times}), "
+                    f"clear of the {event} window for now — timing is "
+                    "everything, so the re-check decides.")
+        detail = ("No veto yet: the storm sits outside the ride-out / "
+                  "viewing / ride-home window. If it slides into that "
+                  "window at the re-check, the veto applies and the plan "
+                  "becomes stay-in.")
+        earliest_out = None
+    elif known:
+        level = "clear"
+        storm_times = ""
+        earliest_out = None
+        headline = f"No thunderstorm forecast around {event}."
+        detail = ("Checked the hourly weather code across the ride-out, "
+                  "viewing and ride-home window — no lightning in it.")
+    else:
+        level = "unknown"
+        storm_times = ""
+        earliest_out = None
+        headline = "Thunderstorm check unavailable right now."
+        detail = ("The forecast carried no weather-code data, so no "
+                  "safety veto could be applied — check the sky yourself "
+                  "before riding out.")
+    return {"level": level, "veto": level == "veto", "event": event,
+            "storm_hours": entries, "storm_times": storm_times,
+            "earliest_out": earliest_out, "headline": headline,
+            "detail": detail, "cap": 39 if level == "veto" else None,
+            "sky_score_before_cap": None, "cap_applied": False,
+            "method": ("WMO weather codes 95/96/99 in the hour before, "
+                       "the event hour and the hour after cap the score "
+                       "at 39; storms only in the outer hours are a watch")}
+
+def what_if(score, mh, low, rain, vis, low_before, storm_veto=False):
     """Counterfactuals, scored with the exact same formula: what single
     change would flip (or cement) tonight's call? An agent that shows its
     work should also show what would change its mind."""
@@ -539,6 +628,12 @@ def what_if(score, mh, low, rain, vis, low_before):
         add(f"mid/high canvas fades from {mh}% to 5%", mh2=5)
     scenarios.sort(key=lambda x: -abs(x["delta"]))
     scenarios = scenarios[:4]
+    if storm_veto:
+        return {"headline": ("⛈️ No cloud change overrides the thunderstorm "
+                             "safety veto — these scenarios describe the sky "
+                             "only, and the call stays SKIP while lightning "
+                             "is in the window."),
+                "scenarios": scenarios}
     flips = [s for s in scenarios if s["flips"] and s["delta"] > 0]
     drops = [s for s in scenarios if s["flips"] and s["delta"] < 0]
     if flips:
@@ -555,7 +650,8 @@ def what_if(score, mh, low, rain, vis, low_before):
         headline = "No single fix rescues tonight; it would take more than one thing changing."
     return {"headline": headline, "scenarios": scenarios}
 
-def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time):
+def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time,
+                     storm_veto=False):
     """One number to watch at the pre-sunset re-check.
 
     Low cloud is the layer that most often seals the west, so scan it
@@ -568,6 +664,17 @@ def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time):
     def score_at(low2):
         return _score_total(_score_parts(mh, low2, rain, vis, low_before),
                             low2, rain)
+    if storm_veto:
+        return {"recheck_at": recheck_time, "current_low_pct": low,
+                "threshold_low_pct": None, "target_decision": None,
+                "best_score_if_low_clears": score_at(0),
+                "headline": ("⛈️ The re-check question tonight is not low "
+                             "cloud, it is lightning: the veto lifts only "
+                             "if the thunderstorm leaves the sunset window "
+                             "entirely — then I re-score the sky from "
+                             "scratch."),
+                "note": ("Storm veto active; the low-cloud threshold is "
+                         "suspended until the weather code clears.")}
     go = [x for x in range(101) if score_at(x) >= 60]
     maybe = [x for x in range(101) if score_at(x) >= 40]
     go_max = max(go) if go else None
@@ -608,7 +715,7 @@ def decision_trigger(score, mh, low, rain, vis, low_before, recheck_time):
                      "forecast; the re-check re-scores everything.")}
 
 def model_check(w, sunset_hour_iso, score, rain, vis, low_before,
-                recheck_time):
+                recheck_time, storm_veto=False):
     """Cross-examine tonight's call with two independent weather models.
 
     ICON (DWD) and GFS (NOAA) each re-score the sunset hour from their
@@ -631,6 +738,8 @@ def model_check(w, sunset_hour_iso, score, rain, vis, low_before,
                 _score_parts(max(mid, high), low, rain, vis,
                              low_before if before is None else before),
                 low, rain)
+            if storm_veto:  # the veto caps every model's call alike
+                s = min(s, 39)
             rows.append({"model": label, "score": s,
                          "decision": _decision(s),
                          "low": low, "mid_high": max(mid, high)})
@@ -668,7 +777,7 @@ def model_check(w, sunset_hour_iso, score, rain, vis, low_before,
                      "visibility held at the main forecast.")}
 
 def contingency_plan(score, trigger, rainbow, moon, spot_name, leave_by,
-                     peak, az, best_window):
+                     peak, az, best_window, storm=None):
     """Plan A / B / C, decided before the sky does.
 
     A single GO/MAYBE/SKIP call is brittle: one cloud bank at the wrong
@@ -681,7 +790,14 @@ def contingency_plan(score, trigger, rainbow, moon, spot_name, leave_by,
     the branch."""
     thr = trigger.get("threshold_low_pct")
     recheck = trigger.get("recheck_at")
-    if score >= 60 and thr is not None:
+    veto = bool(storm and storm.get("veto"))
+    if veto:
+        a_cond = f"The thunderstorm is still in the sunset window at the {recheck} re-check"
+        a_act = ("Stay in — the safety veto stands however good the sky "
+                 "looks. Window-watch only"
+                 + (f", and no heading out before {storm['earliest_out']} "
+                    "even then." if storm.get("earliest_out") else "."))
+    elif score >= 60 and thr is not None:
         a_cond = f"At the {recheck} re-check, low cloud ≤ {thr}%"
         a_act = (f"Ride to {spot_name} — leave by {leave_by}, face "
                  f"{az}° {COMPASS8[round(az / 45) % 8]}, peak glow "
@@ -699,7 +815,14 @@ def contingency_plan(score, trigger, rainbow, moon, spot_name, leave_by,
         a_cond = "Nothing dramatic changes by the re-check"
         a_act = ("Stay home — practise today's phrase and save the ride "
                  "for a sky that earns it.")
-    if rainbow["chance_pct"] >= 25:
+    if veto:
+        # A rainbow hunt outdoors is exactly what the veto forbids.
+        b_cond = "The storm sky turns dramatic anyway"
+        b_act = (f"Enjoy it from indoors — storm light through a window "
+                 f"during {best_window}, then tonight's moon once it "
+                 f"clears: {moon['phase'].lower()}, "
+                 f"{moon['illumination_pct']}% lit.")
+    elif rainbow["chance_pct"] >= 25:
         b_cond = "Low cloud seals the west, but showers sit opposite"
         b_act = (f"Turn around {rainbow['check_window']}: face "
                  f"{rainbow['look_degrees']}° {rainbow['look_compass']} "
@@ -719,8 +842,9 @@ def contingency_plan(score, trigger, rainbow, moon, spot_name, leave_by,
     branches = [
         {"label": "Plan A", "icon": "🌇", "condition": a_cond,
          "action": a_act},
-        {"label": "Plan B", "icon": "🌈" if rainbow["chance_pct"] >= 10
-         else "🌙", "condition": b_cond, "action": b_act},
+        {"label": "Plan B", "icon": "⛈️" if veto else
+         "🌈" if rainbow["chance_pct"] >= 10 else "🌙",
+         "condition": b_cond, "action": b_act},
         {"label": "Plan C", "icon": "🛟",
          "condition": "Tonight is a write-off",
          "action": ("Protect tomorrow: check the dawn-patrol call and "
@@ -1048,6 +1172,11 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     mh = max(mid, high)
     parts = _score_parts(mh, low, rain, vis, low_before)
     score = _score_total(parts, low, rain)
+    storm = storm_watch(h, i)
+    if storm["veto"]:
+        storm["sky_score_before_cap"] = score
+        storm["cap_applied"] = score > 39
+        score = min(score, 39)
     hourly_window = []
     for j in range(max(di * 24, i - 3), min(di * 24 + 24, i + 2)):
         hourly_window.append({
@@ -1056,6 +1185,12 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
             "mid": h["cloud_cover_mid"][j] or 0,
             "high": h["cloud_cover_high"][j] or 0,
             "rain_probability": h["precipitation_probability"][j] or 0,
+            "weather_code": (h.get("weather_code") or [None] * (j + 1))[j]
+                            if j < len(h.get("weather_code") or []) else None,
+            "thunderstorm": ((h.get("weather_code") or [None] * (j + 1))[j]
+                             in STORM_CODES
+                             if j < len(h.get("weather_code") or [])
+                             else False),
             "is_sunset_hour": j == i,
         })
     d = date.fromisoformat(day)
@@ -1101,6 +1236,11 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sr_low_before = h["cloud_cover_low"][max(0, si - 2)] or 0
     sr_score = _score_total(_score_parts(sr_mh, sr_low, sr_rain, sr_vis,
                                          sr_low_before), sr_low, sr_rain)
+    sr_storm = storm_watch(h, si, event="sunrise")
+    if sr_storm["veto"]:
+        sr_storm["sky_score_before_cap"] = sr_score
+        sr_storm["cap_applied"] = sr_score > 39
+        sr_score = min(sr_score, 39)
     sr_az = sunrise_azimuth(d, lat)
     dawn_start = sunrise_dt - timedelta(minutes=18)
     dawn_leave = dawn_start - timedelta(minutes=spot[2] + 10)
@@ -1113,6 +1253,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
             "clouds": {"low": sr_low, "mid_high": sr_mh},
             "rain_probability": sr_rain, "visibility_km": round(sr_vis, 1),
             "best_window": f"{dawn_start:%H:%M}–{sunrise_dt + timedelta(minutes=17):%H:%M}",
+            "storm": sr_storm,
             "leave_by": f"{dawn_leave:%H:%M}",
             "alarm": f"{dawn_leave - timedelta(minutes=20):%H:%M}"}
     if score >= 40:
@@ -1142,7 +1283,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                    if s_["time"] > step["time"]), len(plan))
         plan.insert(at, step)
     _trigger = decision_trigger(score, mh, low, rain, vis, low_before,
-                                f"{recheck:%H:%M}")
+                                f"{recheck:%H:%M}",
+                                storm_veto=storm["veto"])
     _moon = moon_tonight(sunset_dt, lat, low, mid, vis, twilight)
     _ride_home = ride_home(h, i, sunset_dt, best_end, spot, score,
                            twilight, _rw, _moon)
@@ -1178,13 +1320,16 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "twilight": twilight, "dawn": dawn,
         "moon": _moon,
         "palette": palette(score, low, mid, high, a[0], vis),
-        "what_if": what_if(score, mh, low, rain, vis, low_before),
+        "storm": storm,
+        "what_if": what_if(score, mh, low, rain, vis, low_before,
+                           storm_veto=storm["veto"]),
         "decision_trigger": _trigger,
         "contingency": contingency_plan(
             score, _trigger, rainbow, _moon, spot[0], f"{leave:%H:%M}",
-            peak, az, f"{best_start:%H:%M}–{best_end:%H:%M}"),
+            peak, az, f"{best_start:%H:%M}–{best_end:%H:%M}", storm=storm),
         "model_check": model_check(w, f"{day}T{hour:02d}:00", score, rain,
-                                   vis, low_before, f"{recheck:%H:%M}"),
+                                   vis, low_before, f"{recheck:%H:%M}",
+                                   storm_veto=storm["veto"]),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
@@ -1198,6 +1343,11 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
 
 def advice(t):
     out = []
+    storm = t.get("storm") or {}
+    if storm.get("veto"):
+        out.append(storm["headline"] + " " + storm["detail"])
+    elif storm.get("level") == "watch":
+        out.append(storm["headline"])
     if t["score"] >= 60:
         out.append(f"Leave by {t['leave_by']} for {t['spot']['name']} ({t['spot']['ride_minutes']} min ride), face {t['compass_degrees']}° {t['compass']}.")
     elif t["score"] >= 40:
@@ -1228,6 +1378,10 @@ def advice(t):
 def photo_tips(t):
     """Tonight's shot list, tailored to the forecast — not generic tips."""
     tips = []
+    if (t.get("storm") or {}).get("veto"):
+        tips.append("⛈️ Shoot the storm light from indoors only — no "
+                    "rooftops, hilltops or lakesides while lightning is "
+                    "in the window.")
     if t["score"] >= 60:
         tips.append(f"Arrive by {t['arrive_by']} and frame a foreground silhouette "
                     f"(shoreline, reeds, your bike) against the {t['compass_degrees']}° {t['compass']} sky.")
@@ -1432,6 +1586,18 @@ def agent_call(days):
     else:
         decision, headline = "SKIP", "Save the ride — tonight won't deliver."
     reasons = []
+    storm = t.get("storm") or {}
+    if storm.get("veto"):
+        decision = "SKIP"
+        headline = "⛈️ Stay in — thunderstorm safety veto tonight."
+        before = storm.get("sky_score_before_cap")
+        reasons.append(f"thunderstorm forecast {storm.get('storm_times', '')} "
+                       "around sunset; lightning outranks colour"
+                       + (f" (the sky alone would score {before}/100)"
+                          if before is not None else ""))
+    elif storm.get("level") == "watch":
+        reasons.append("thunderstorm nearby outside the sunset window — "
+                       "the re-check decides")
     if t["fire_cloud"] == "high":
         reasons.append("fire-cloud setup looks strong")
     if t["score"] < 80:
@@ -2188,6 +2354,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
   <p class="big" id="spot"></p><p class="muted" id="spotwhy" style="margin-top:-8px"></p>
   <div class="spotrank" id="spotrank"></div>
   <p class="muted" id="ridewind" style="margin-top:-4px"></p>
+  <p class="muted" id="storm" aria-live="polite"></p>
   <p class="muted" id="confidence"></p><ul id="advice"></ul></div>
  <div style="text-align:center">
   <svg width="140" height="140" viewBox="0 0 140 140">
@@ -2262,7 +2429,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
 <div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
-<div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour</div>
+<div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour · ⛈️ = thunderstorm hour (safety veto)</div>
 <div class="trigger" id="trigger" aria-live="polite"></div>
 <div class="whatif" id="modelcheck" aria-live="polite"></div>
 <div class="whatif"><b>🔀 What would change my mind</b>
@@ -2421,6 +2588,10 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted">${so.options[1].name}: ${so.options[1].tradeoff}. ${so.switch_if}</div>`:'';
  const rw=T.ride_wind;
  $('ridewind').textContent=rw?`🚲 Ride wind: from ${rw.wind_from} ${rw.wind_from_degrees}° · out ${rw.outbound.kind} ${Math.abs(rw.outbound.along_kmh)} km/h · home ${rw.home.kind} ${Math.abs(rw.home.along_kmh)} km/h${rw.gusts_kmh!=null?' · gusts '+rw.gusts_kmh+' km/h':''}. ${rw.summary}`:'';
+ const st=T.storm;
+ $('storm').textContent=st?(st.level==='clear'?'⛈️ Storm check: '+st.headline:
+  st.headline+' '+st.detail+
+  (st.cap_applied?' Sky alone would score '+st.sky_score_before_cap+'/100 — capped at 39.':'')):'';
  $('confidence').textContent=T.confidence?
   `🎯 Confidence ${T.confidence.level} (±${T.confidence.plus_minus}) — ${T.confidence.reason}.`+
   (!VISITOR&&T.date===(WEEK[0]||{}).date?
@@ -2453,7 +2624,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="cloudhour ${h.is_sunset_hour?'sunset':''}" title="${h.time} low ${h.low}% mid ${h.mid}% high ${h.high}% rain ${h.rain_probability}%">
    <div class="cols"><i style="height:${Math.max(2,h.low)}%;background:#ff7b54"></i><i style="height:${Math.max(2,h.mid)}%;background:#ffd166"></i><i style="height:${Math.max(2,h.high)}%;background:#fff"></i></div>
    <div>${h.is_sunset_hour?'🌇 ':''}${h.time}</div>
-   <div class="muted">${h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
+   <div class="muted">${h.thunderstorm?'⛈️ thunderstorm':h.rain_probability>=20?'🌧️ '+h.rain_probability+'%':''}</div></div>`).join('');
  const wi=T.what_if||{headline:'',scenarios:[]};
  $('whatifhead').textContent=wi.headline;
  $('whatif').innerHTML=wi.scenarios.map(s=>
@@ -2471,7 +2642,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}<br><span class="muted">${w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -2753,6 +2924,7 @@ async function save(){
 }
 async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
+  ...(T.storm&&T.storm.level!=='clear'?['⛈️ '+T.storm.headline+' '+T.storm.detail]:[]),
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...(SEL===0&&AUDIT&&AUDIT.pairs?['🪞 Self-audit: '+AUDIT.summary]:[]),
