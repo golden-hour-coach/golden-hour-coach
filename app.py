@@ -2710,6 +2710,160 @@ def thermal_watch(h, di, i, leave_dt, sunset_dt, home_dt, score,
                        "not a medical device")}
 
 
+def daylight_watch(w, di, d, lat, sunrise_dt, sunset_dt, twilight):
+    """The season behind tonight: how much daylight, and where it is going.
+
+    A sunset time alone hides the trend a regular watcher lives by —
+    evenings gaining a minute a day after the winter solstice, losing
+    two a day toward autumn, or standing still at the solstice itself
+    while the sunset clock still drifts from the equation of time.
+    Day length and solar noon come straight from the forecast sunrise
+    and sunset; the daily change is computed from solar geometry for
+    yesterday/today/tomorrow (so day 0 of the forecast still gets a
+    trend), and the sunset drift is read from the forecast's own
+    7-day sunset times — the number that decides whether next week's
+    leave-by moves. Season markers use approximate solstice/equinox
+    dates and are labelled as such; nothing here needs another API
+    call, and a polar day/night geometry reports honestly instead of
+    inventing a trend."""
+    def geom_day_minutes(day):
+        decl = math.radians(-23.44 * math.cos(
+            math.radians(360 / 365 * (day.timetuple().tm_yday + 10))))
+        phi = math.radians(max(-89.0, min(89.0, lat)))
+        cos_h = ((math.sin(math.radians(-0.833))
+                  - math.sin(phi) * math.sin(decl))
+                 / max(1e-6, math.cos(phi) * math.cos(decl)))
+        if cos_h < -1:
+            return 24 * 60.0  # polar day
+        if cos_h > 1:
+            return 0.0        # polar night
+        return 2 * math.degrees(math.acos(cos_h)) / 15 * 60
+    day_minutes = (sunset_dt - sunrise_dt).total_seconds() / 60
+    if day_minutes <= 0 or day_minutes >= 24 * 60:
+        return {"level": "polar", "day_length_minutes": round(day_minutes),
+                "headline": ("Polar day or night — the sun does not cross "
+                             "the horizon on a normal schedule here, so "
+                             "there is no ordinary golden hour to coach."),
+                "detail": "Why: forecast sunrise/sunset span the whole day "
+                          "or none of it.",
+                "actions": [],
+                "method": "forecast sunrise/sunset span"}
+    change = (geom_day_minutes(d + timedelta(days=1))
+              - geom_day_minutes(d - timedelta(days=1))) / 2
+    sunsets = []
+    for raw in (w.get("daily") or {}).get("sunset") or []:
+        try:
+            sunsets.append(datetime.fromisoformat(raw))
+        except (TypeError, ValueError):
+            sunsets.append(None)
+    drift = None
+    if di + 1 < len(sunsets) and sunsets[di] and sunsets[di + 1]:
+        drift = ((sunsets[di + 1] - sunsets[di]).total_seconds() / 60
+                 - 24 * 60)
+    elif di > 0 and sunsets[di] and sunsets[di - 1]:
+        drift = ((sunsets[di] - sunsets[di - 1]).total_seconds() / 60
+                 - 24 * 60)
+    week_drift = None
+    last = min(len(sunsets) - 1, di + 6)
+    if last > di and sunsets[di] and sunsets[last]:
+        week_drift = round(((sunsets[last] - sunsets[di]).total_seconds()
+                            / 60 - 24 * 60 * (last - di)))
+    noon = sunrise_dt + (sunset_dt - sunrise_dt) / 2
+    golden = next((x for x in twilight["phases"]
+                   if x["key"] == "golden_start"), {})
+    civil = next((x for x in twilight["phases"]
+                  if x["key"] == "civil_dusk"), {})
+    golden_span = None
+    if golden.get("minutes_from_sunset") is not None \
+            and civil.get("minutes_from_sunset") is not None:
+        golden_span = (civil["minutes_from_sunset"]
+                       - golden["minutes_from_sunset"])
+    markers = [("March equinox", (3, 20)), ("June solstice", (6, 21)),
+               ("September equinox", (9, 22)),
+               ("December solstice", (12, 21))]
+    upcoming = []
+    for name, (m, dd) in markers:
+        for year in (d.year, d.year + 1):
+            cand = date(year, m, dd)
+            if cand >= d:
+                upcoming.append(((cand - d).days, name, cand))
+                break
+    days_to, marker_name, marker_date = min(upcoming)
+    length_label = f"{int(day_minutes // 60)}h {int(round(day_minutes % 60)):02d}m"
+    if abs(change) < 0.25:
+        level = "standstill"
+        near_solstice = ("solstice" in marker_name and days_to <= 12) or \
+            any(abs((d - date(y, m, dd)).days) <= 12
+                for y in (d.year - 1, d.year, d.year + 1)
+                for m, dd in ((6, 21), (12, 21)))
+        trend = ("almost standing still — the solstice standstill, when "
+                 "day length barely moves even though the sunset clock "
+                 "still drifts" if near_solstice else
+                 "almost standing still — day length barely moves here "
+                 "right now, even though the sunset clock can still drift")
+    elif change > 0:
+        level = "growing"
+        trend = f"growing by ≈{abs(change):.1f} min a day"
+    else:
+        level = "shrinking"
+        trend = f"shrinking by ≈{abs(change):.1f} min a day"
+    drift_note = ""
+    if drift is not None and abs(drift) >= 0.4:
+        drift_note = (f" Sunset itself drifts "
+                      f"{'later' if drift > 0 else 'earlier'} by "
+                      f"≈{abs(drift):.0f} min a day")
+        if week_drift:
+            drift_note += (f" — in {last - di} days leave "
+                           f"≈{abs(week_drift)} min "
+                           f"{'later' if week_drift > 0 else 'earlier'} "
+                           f"than tonight for the same light.")
+        else:
+            drift_note += "."
+    elif drift is not None:
+        drift_note = " Sunset time is barely moving day to day."
+    headline = (f"☀️ {length_label} of daylight today, {trend}."
+                + drift_note)
+    detail = (f"Why: sunrise {sunrise_dt:%H:%M}, solar noon "
+              f"≈{noon:%H:%M}, sunset {sunset_dt:%H:%M}"
+              + (f"; golden hour through blue hour spans "
+                 f"≈{golden_span} min tonight" if golden_span else "")
+              + f"; next season marker is the {marker_name} "
+                f"(≈{marker_date:%b %-d}, "
+                + ("today" if days_to == 0 else f"{days_to} days away")
+                + ").")
+    actions = []
+    if week_drift and abs(week_drift) >= 4:
+        actions.append({"icon": "🗓️", "text": (
+            f"Planning a repeat trip next week? Shift leave-by "
+            f"≈{abs(week_drift)} min "
+            f"{'later' if week_drift > 0 else 'earlier'} — the light "
+            f"moves even when the routine doesn't.")})
+    if level == "growing" and day_minutes < 11 * 60:
+        actions.append({"icon": "🌱", "text": (
+            "Short days, lengthening evenings: the after-work golden "
+            "hour comes back a little earlier every week from here.")})
+    elif level == "shrinking" and day_minutes > 13 * 60:
+        actions.append({"icon": "🍂", "text": (
+            "Long days, shortening evenings: enjoy the late sunsets "
+            "while they last — leave-by creeps earlier from here.")})
+    return {"level": level, "day_length_minutes": round(day_minutes),
+            "day_length_label": length_label,
+            "change_minutes_per_day": round(change, 2),
+            "sunset_drift_minutes_per_day": (round(drift, 1)
+                                             if drift is not None else None),
+            "week_sunset_drift_minutes": week_drift,
+            "solar_noon": f"{noon:%H:%M}",
+            "golden_span_minutes": golden_span,
+            "next_marker": marker_name,
+            "next_marker_date": marker_date.isoformat(),
+            "days_to_marker": days_to,
+            "headline": headline, "detail": detail, "actions": actions,
+            "method": ("day length and solar noon from forecast sunrise/"
+                       "sunset, daily change from solar geometry, sunset "
+                       "drift from the forecast's own 7-day sunsets; "
+                       "solstice/equinox dates are approximate")}
+
+
 def optical_watch(sunset_dt, az, low, mid, high, visibility_km, score,
                   twilight=None, storm_veto=False):
     """The other sky: optical phenomena the sunset score never sees.
@@ -3670,6 +3824,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _thermal = thermal_watch(h, di, i, leave, sunset_dt, best_end,
                              score, ride_minutes=spot[2],
                              storm_veto=storm["veto"])
+    _daylight = daylight_watch(w, di, d, lat, sunrise_dt, sunset_dt,
+                               twilight)
     _optical = optical_watch(sunset_dt, az, low, mid, high, vis, score,
                              twilight=twilight, storm_veto=storm["veto"])
     _disc = sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, vis,
@@ -3768,7 +3924,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
-        "uv": _uv, "thermal": _thermal,
+        "uv": _uv, "thermal": _thermal, "daylight": _daylight,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark,
         "peak_glow": peak, "rainbow": rainbow,
@@ -4953,8 +5109,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.daylight,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.daylight ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -5172,6 +5328,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="barometer" id="barometer" aria-live="polite"></div>
 <div class="uv" id="uv" aria-live="polite"></div>
 <div class="thermal" id="thermal" aria-live="polite"></div>
+<div class="daylight" id="daylight" aria-live="polite"></div>
 <div class="optical" id="optical" aria-live="polite"></div>
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="planets" id="planets" aria-live="polite"></div>
@@ -5513,6 +5670,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${th.detail}</div>`+
   (th.actions&&th.actions.length?`<ul>`+th.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${th.method}.</div>`:'';
+ const dl=T.daylight;
+ $('daylight').innerHTML=dl?`<b>☀️ Daylight &amp; season — where the evenings are heading</b>`+
+  `<div style="margin-top:4px">${dl.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${dl.detail}</div>`+
+  (dl.actions&&dl.actions.length?`<ul>`+dl.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${dl.method}.</div>`:'';
  const op=T.optical;
  $('optical').innerHTML=op?`<b>🎀 Optical watch — the other sky</b>`+
   `<div style="margin-top:4px">${op.headline}</div>`+
@@ -5827,6 +5990,7 @@ async function copyPlan(btn){
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.uv&&['high','moderate'].includes(T.uv.level)?['🧴 '+T.uv.headline+' '+T.uv.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.thermal&&['high','moderate'].includes(T.thermal.level)?['🌡️ '+T.thermal.headline+' '+T.thermal.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.daylight?['☀️ '+T.daylight.headline+' '+T.daylight.detail]:[]),
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
