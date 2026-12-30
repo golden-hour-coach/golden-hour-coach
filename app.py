@@ -2361,6 +2361,148 @@ def barometer_watch(h, i, score, storm_veto=False):
                        "take tonight's sky or defer, not a guarantee")}
 
 
+def optical_watch(sunset_dt, az, low, mid, high, visibility_km, score,
+                  twilight=None, storm_veto=False):
+    """The other sky: optical phenomena the sunset score never sees.
+
+    Everyone faces the sunset; the agent also watches what the same
+    forecast implies elsewhere in the sky. Opposite the sun, Earth's
+    shadow rises as a blue-grey band with the pink Belt of Venus above
+    it — it needs a clear antisolar horizon and clean air, and peaks
+    minutes after sunset. Thin high cloud (ice crystals) can draw a
+    sun pillar above the setting sun and, less often, sundogs 22°
+    either side of it. Broken low/mid cloud lets crepuscular rays fan
+    through the gaps. Each chance is a transparent heuristic from the
+    forecast cloud layers and visibility, capped well below certainty
+    because crystal shape and exact cloud placement are exactly what a
+    forecast cannot see. The forecast has no direction, so the same
+    layers stand in for both horizons — stated, not hidden. A
+    stay-home evening can still earn the Belt from a window; the
+    thunderstorm veto still wins."""
+    vis = max(0.0, visibility_km)
+    vis_factor = max(0.2, min(1.0, vis / 15))
+    clear_low = 1 - low / 100
+    # Belt of Venus: antisolar horizon clear, air clean; a little high
+    # cloud can take the pink, a sealed mid layer kills the band.
+    belt = round(min(90, 100 * clear_low ** 1.3 * vis_factor
+                     * (1 - 0.45 * mid / 100)
+                     * (1 - 0.25 * max(0, high - 60) / 100)))
+    # Sun pillar: thin cirrus is the canvas — too little, no crystals;
+    # too much, no sun. Needs the disc visible near the horizon.
+    cirrus = (high / 35 if high <= 35
+              else max(0.0, 1 - (high - 35) / 65))
+    pillar = round(min(75, 100 * cirrus * clear_low ** 1.2 * vis_factor
+                       * (1 - 0.3 * mid / 100)))
+    # Sundogs: same ice, stricter geometry — rarer, capped lower.
+    sundog = round(min(45, 0.6 * pillar + 10 * cirrus * clear_low))
+    # Crepuscular rays: broken cloud is the ingredient — a sealed lid
+    # and a clear sky both give nothing to fan through.
+    broken = max(0.0, 1 - abs(max(low, mid) - 50) / 50)
+    rays = round(min(80, 100 * broken * (0.35 + 0.65 * clear_low)
+                     * vis_factor))
+    anti = (az + 180) % 360
+    blue = (twilight or {}).get("blue_hour_minutes")
+    # The Belt peaks while the sun is ~1–4° down: scale the window by
+    # how fast twilight runs here tonight, fall back to mid-latitude.
+    belt_start = sunset_dt + timedelta(
+        minutes=max(3, round(blue * 0.18)) if blue else 6)
+    belt_end = sunset_dt + timedelta(
+        minutes=max(10, round(blue * 0.55)) if blue else 22)
+    phenomena = [
+        {"key": "belt_of_venus", "name": "Belt of Venus + Earth's shadow",
+         "icon": "🎀", "chance_pct": belt,
+         "look_degrees": anti,
+         "look_compass": COMPASS8[round(anti / 45) % 8],
+         "window": f"{belt_start:%H:%M}–{belt_end:%H:%M}",
+         "note": ("pink band above a rising blue-grey shadow, opposite "
+                  "the sunset — best with a clear horizon that way")},
+        {"key": "sun_pillar", "name": "Sun pillar", "icon": "🕯️",
+         "chance_pct": pillar, "look_degrees": az,
+         "look_compass": COMPASS8[round(az / 45) % 8],
+         "window": f"{sunset_dt - timedelta(minutes=10):%H:%M}–"
+                   f"{sunset_dt + timedelta(minutes=12):%H:%M}",
+         "note": ("a vertical shaft of light above the setting sun, "
+                  "reflected off flat ice crystals in thin high cloud")},
+        {"key": "crepuscular_rays", "name": "Crepuscular rays",
+         "icon": "🌤️", "chance_pct": rays, "look_degrees": az,
+         "look_compass": COMPASS8[round(az / 45) % 8],
+         "window": f"{sunset_dt - timedelta(minutes=25):%H:%M}–"
+                   f"{sunset_dt:%H:%M}",
+         "note": ("sunbeams fanning through gaps in broken cloud — "
+                  "they converge on the sun, so frame wide")},
+        {"key": "sundogs", "name": "Sundogs", "icon": "🐕",
+         "chance_pct": sundog, "look_degrees": az,
+         "look_compass": COMPASS8[round(az / 45) % 8],
+         "window": f"{sunset_dt - timedelta(minutes=30):%H:%M}–"
+                   f"{sunset_dt:%H:%M}",
+         "note": ("bright spots ~22° either side of the sun at its own "
+                  "height — stretch a hand-span left and right of it")},
+    ]
+    best = max(phenomena, key=lambda p: p["chance_pct"])
+    chance = best["chance_pct"]
+    level = ("promising" if chance >= 55 else
+             "possible" if chance >= 35 else
+             "watch" if chance >= 20 else "quiet")
+    facts = (f"low {low}% / mid {mid}% / high {high}% cloud, visibility "
+             f"{vis:.0f} km; chances — "
+             + ", ".join(f"{p['name'].split(' +')[0]} {p['chance_pct']}%"
+                         for p in phenomena))
+    if storm_veto and level in ("promising", "possible"):
+        headline = (f"🎀 {best['name']} might show, but the thunderstorm "
+                    f"veto wins — optical phenomena from indoors only.")
+    elif level == "promising":
+        headline = (f"{best['icon']} {best['name']} promising "
+                    f"(≈{chance}%): face {best['look_degrees']}° "
+                    f"{best['look_compass']} {best['window']} — "
+                    f"{best['note']}.")
+    elif level == "possible":
+        headline = (f"{best['icon']} {best['name']} possible "
+                    f"(≈{chance}%): worth a look {best['window']} facing "
+                    f"{best['look_degrees']}° {best['look_compass']}.")
+    elif level == "watch":
+        headline = (f"{best['icon']} Optical sky quiet-ish; the best bet "
+                    f"is {best['name'].lower()} at ≈{chance}% "
+                    f"({best['window']}).")
+    else:
+        headline = ("🎀 No optical bonus expected tonight — cloud or "
+                    "haze closes both horizons; the sunset itself is "
+                    "the show.")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        belt_p = phenomena[0]
+        if belt_p["chance_pct"] >= 35:
+            actions.append({"icon": "🎀", "text": (
+                f"Turn your back on the sunset {belt_p['window']} and "
+                f"face {anti}° {belt_p['look_compass']}: Earth's shadow "
+                f"(blue-grey) rises from that horizon with the pink Belt "
+                f"of Venus above it — a panorama there beats another "
+                f"sunset frame.")})
+        if best["key"] != "belt_of_venus":
+            actions.append({"icon": best["icon"], "text": (
+                f"{best['name']} {best['window']} facing "
+                f"{best['look_degrees']}° {best['look_compass']}: "
+                f"{best['note']}; underexpose ~1 EV so the structure "
+                f"survives.")})
+        actions.append({"icon": "🕶️", "text": (
+            "Never stare at the disc itself hunting pillars or sundogs "
+            "— block it with a building edge or your thumb and scan "
+            "around it.")})
+    return {"level": level, "best": best["key"],
+            "best_name": best["name"], "chance_pct": chance,
+            "phenomena": phenomena,
+            "antisolar_degrees": anti,
+            "antisolar_compass": COMPASS8[round(anti / 45) % 8],
+            "belt_window": phenomena[0]["window"],
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions,
+            "method": ("transparent heuristics from the same forecast: "
+                       "Belt of Venus from antisolar-horizon clarity and "
+                       "visibility, pillar/sundogs from thin high (ice) "
+                       "cloud, rays from broken cloud; capped below "
+                       "certainty, and the forecast's layers stand in "
+                       "for both horizons since it has no direction")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -2508,6 +2650,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                            storm_veto=storm["veto"])
     _snow = snow_watch(h, di, i, score, az, storm_veto=storm["veto"])
     _baro = barometer_watch(h, i, score, storm_veto=storm["veto"])
+    _optical = optical_watch(sunset_dt, az, low, mid, high, vis, score,
+                             twilight=twilight, storm_veto=storm["veto"])
     _aurora = aurora_watch(w.get("_kp"), lat, lon, sunset_dt, twilight,
                            _moon,
                            night_cloud_pct=_meteor.get("night_cloud_pct"),
@@ -2563,6 +2707,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
+        "optical": _optical,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2639,6 +2784,11 @@ def briefing(t):
                     f"percent rainbow chance facing "
                     f"{rainbow['look_degrees']} degrees "
                     f"{rainbow['look_compass']}.")
+        elif (t.get("optical") or {}).get("level") == "promising":
+            _op = t["optical"]
+            risk = (f" And do not only face the sun: {_op['best_name']} "
+                    f"is promising tonight, about {_op['chance_pct']} "
+                    f"percent.")
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
                     "meteors are on tonight.")
@@ -2653,6 +2803,11 @@ def briefing(t):
                 f"rainbow chance facing {rainbow['look_degrees']} "
                 f"degrees {rainbow['look_compass']} — worth stepping "
                 f"outside for.")
+    elif not risk and not storm.get("veto") and score < 40 \
+            and (t.get("optical") or {}).get("level") == "promising":
+        _op = t["optical"]
+        risk = (f" One exception: {_op['best_name']} is promising "
+                f"tonight — a window glance may still pay off.")
     elif not risk and not storm.get("veto") and score < 40 \
             and (t.get("barometer") or {}).get("trend") == "rising_fast":
         risk = (" But the barometer is rising fast — clearing air is "
@@ -2712,6 +2867,10 @@ def advice(t):
     ba = t.get("barometer") or {}
     if ba.get("level") == "notable" and not storm.get("veto"):
         out.append(ba["headline"])
+    op = t.get("optical") or {}
+    if op.get("level") in ("promising", "possible") \
+            and not storm.get("veto"):
+        out.append(op["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -2768,6 +2927,25 @@ def photo_tips(t):
                           if a["icon"] == "📷"), None)
         if snow_shot:
             tips.insert(1, "❄️ " + snow_shot)
+    op = t.get("optical") or {}
+    if op.get("level") == "promising" \
+            and not (t.get("storm") or {}).get("veto"):
+        _belt = next((p for p in op.get("phenomena") or []
+                      if p["key"] == "belt_of_venus"), None)
+        if _belt and _belt["chance_pct"] >= 35:
+            tips.insert(1, f"🎀 Belt of Venus {_belt['window']}: turn "
+                           f"your back on the sunset, face "
+                           f"{_belt['look_degrees']}° "
+                           f"{_belt['look_compass']} and shoot the pink "
+                           f"band above Earth's blue-grey shadow — "
+                           f"panorama, horizon low.")
+        else:
+            _best_p = next((p for p in op.get("phenomena") or []
+                            if p["key"] == op.get("best")), {})
+            tips.insert(1, f"{_best_p.get('icon', '🎀')} "
+                           f"{op['best_name']} ≈{op['chance_pct']}% "
+                           f"tonight — underexpose ~1 EV and block the "
+                           f"disc with a building edge.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -3380,6 +3558,9 @@ def calendar_feed(result):
                 + ([f"Barometer: {d['barometer']['headline']}"]
                    if (d.get("barometer") or {}).get("level")
                    == "notable" else [])
+                + ([f"Optical: {d['optical']['headline']}"]
+                   if (d.get("optical") or {}).get("level")
+                   in ("promising", "possible") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -3615,8 +3796,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -3832,6 +4013,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="ground" id="ground" aria-live="polite"></div>
 <div class="snow" id="snow" aria-live="polite"></div>
 <div class="barometer" id="barometer" aria-live="polite"></div>
+<div class="optical" id="optical" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -4084,7 +4266,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -4149,6 +4331,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${ba.detail}</div>`+
   (ba.actions&&ba.actions.length?`<ul>`+ba.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${ba.method}.</div>`:''; 
+ const op=T.optical;
+ $('optical').innerHTML=op?`<b>🎀 Optical watch — the other sky</b>`+
+  `<div style="margin-top:4px">${op.headline}</div>`+
+  (op.phenomena&&op.phenomena.length?`<ul>`+op.phenomena.map(p=>`<li>${p.icon} <b>${p.name}</b> ≈${p.chance_pct}% · ${p.window} · face ${p.look_degrees}° ${p.look_compass} — ${p.note}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:4px">${op.detail}</div>`+
+  (op.actions&&op.actions.length?`<ul>`+op.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${op.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -4434,6 +4623,7 @@ async function copyPlan(btn){
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
