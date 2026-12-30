@@ -109,7 +109,8 @@ def _fetch_once(lat, lon, tz_name):
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
                   "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,"
                   "dew_point_2m,relative_humidity_2m,wind_speed_10m,"
-                  "wind_direction_10m,wind_gusts_10m,weather_code,snowfall,snow_depth",
+                  "wind_direction_10m,wind_gusts_10m,weather_code,snowfall,snow_depth,"
+                  "pressure_msl",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -2219,6 +2220,147 @@ def snow_watch(h, di, i, score, az, storm_veto=False):
                        "amounts, not a ruler in the garden")}
 
 
+def barometer_watch(h, i, score, storm_veto=False):
+    """The barometer: is tonight's sky arriving, leaving, or staying?
+
+    The score reads cloud layers at the sunset hour, but not which way
+    the weather system is travelling. Sea-level pressure tendency —
+    the classic 3-hourly barometer reading, averaged over the 12 hours
+    centred on sunset — says that: falling fast means a front is on
+    its way (cloud canvas building, rain behind it), rising fast
+    means clearing air behind a front (the clean western edge that
+    makes horizon colour), steady-and-high means a settled pattern
+    whose call should hold. The agent uses it for the decision the
+    score alone cannot make: take tonight's sky now, or defer to a
+    better one tomorrow. Missing pressure data reports 'unknown',
+    never an assumed steady glass; the thunderstorm veto still wins."""
+    series = h.get("pressure_msl") or []
+    times = h.get("time") or []
+    def at(j):
+        return series[j] if 0 <= j < len(series) else None
+    now = at(i)
+    if now is None:
+        return {"trend": "unknown", "level": "unknown",
+                "headline": "Barometer unavailable right now.",
+                "detail": ("The forecast carried no sea-level pressure "
+                           "data, so I cannot tell whether tonight's "
+                           "weather is arriving or leaving."),
+                "actions": [], "pressure_hpa": None,
+                "tendency_hpa_per_3h": None, "delta_12h_hpa": None,
+                "regime": None, "points": [],
+                "method": "hourly pressure_msl from the same forecast"}
+    before, after = at(i - 6), at(i + 6)
+    if before is not None and after is not None:
+        delta_12h = after - before
+        rate = delta_12h / 4  # per 3 hours, centred on sunset
+    elif before is not None:
+        delta_12h, rate = None, (now - before) / 2
+    elif after is not None:
+        delta_12h, rate = None, (after - now) / 2
+    else:
+        delta_12h, rate = None, 0.0
+    if rate <= -1.5:
+        trend = "falling_fast"
+    elif rate <= -0.5:
+        trend = "falling"
+    elif rate >= 1.5:
+        trend = "rising_fast"
+    elif rate >= 0.5:
+        trend = "rising"
+    else:
+        trend = "steady"
+    regime = ("deep low" if now <= 990 else "low" if now <= 1000 else
+              "high" if now >= 1025 else "fair" if now >= 1015 else
+              "normal")
+    level = ("notable" if trend in ("falling_fast", "rising_fast")
+             else "some" if trend in ("falling", "rising") else "none")
+    points = [{"offset_hours": j - i,
+               "time": times[j][11:16] if j < len(times) else None,
+               "hpa": round(at(j), 1)}
+              for j in range(i - 12, i + 13, 3) if at(j) is not None]
+    facts = (f"{now:.0f} hPa at sunset ({regime}), tendency "
+             f"{rate:+.1f} hPa per 3 h"
+             + (f", {delta_12h:+.0f} hPa across the 12 h centred on "
+                f"sunset" if delta_12h is not None else ""))
+    actions = []
+    if trend == "falling_fast":
+        if storm_veto:
+            headline = ("📉 Barometer falling fast — the front behind "
+                        "the storm veto is real; stay in.")
+        elif score >= 60:
+            headline = ("📉 Barometer falling fast — a front is on its "
+                        "way, so tonight's sky is the one to take; "
+                        "don't defer it to tomorrow.")
+            actions.append({"icon": "🎒", "text": (
+                "Pack the waterproof shell even if the rain chance "
+                "looks low — falling pressure means the forecast can "
+                "deteriorate faster than the hourly numbers suggest, "
+                "and the ride home is the exposed leg.")})
+        elif score >= 40:
+            headline = ("📉 Barometer falling fast — change is coming; "
+                        "cloud will likely build into the evening, so "
+                        "the pre-sunset re-check matters more than "
+                        "usual.")
+        else:
+            headline = ("📉 Barometer falling fast — unsettled air is "
+                        "arriving; a flat sky tonight is unlikely to "
+                        "rescue itself, and tomorrow starts worse.")
+    elif trend == "rising_fast":
+        if score >= 60:
+            headline = ("📈 Barometer rising fast — clearing air behind "
+                        "the front; the clean western edge is exactly "
+                        "what horizon colour wants.")
+        elif score >= 40:
+            headline = ("📈 Barometer rising fast — skies are opening; "
+                        "tonight may beat its score as cloud thins "
+                        "from the west, and dawn patrol looks better "
+                        "still.")
+        else:
+            headline = ("📈 Barometer rising fast — tonight is a write-"
+                        "off, but clearing air means tomorrow (or dawn) "
+                        "is the sky to save the ride for.")
+    elif trend == "falling":
+        headline = ("📉 Barometer easing down — unsettled air "
+                    "approaching; treat tonight's call as perishable "
+                    "and trust the re-check.")
+    elif trend == "rising":
+        headline = ("📈 Barometer climbing — settled air building; "
+                    "tonight's call should hold or improve.")
+    elif regime in ("high", "fair"):
+        headline = (f"🧭 Barometer steady and {regime} — a settled "
+                    f"pattern; tonight's call should hold.")
+    elif regime in ("low", "deep low"):
+        headline = (f"🧭 Barometer steady but {regime} — stuck in "
+                    f"unsettled air; tonight's call is the best this "
+                    f"pattern offers.")
+    else:
+        headline = ("🧭 Barometer steady — no front arriving or "
+                    "leaving; tonight's call should hold.")
+    if trend in ("falling_fast", "falling") and score >= 40 \
+            and not storm_veto:
+        actions.append({"icon": "⏰", "text": (
+            "Falling pressure shortens the sky's shelf life: be framed "
+            "by the start of the best window rather than gambling on "
+            "a late peak.")})
+    if trend in ("rising_fast", "rising") and score >= 40 \
+            and not storm_veto:
+        actions.append({"icon": "🌅", "text": (
+            "Rising pressure clears from the west first — if low cloud "
+            "still seals the horizon at arrival, give it ten minutes "
+            "before giving up on the colour.")})
+    return {"trend": trend, "level": level, "headline": headline,
+            "detail": f"Why: {facts}.", "actions": actions,
+            "pressure_hpa": round(now, 1),
+            "tendency_hpa_per_3h": round(rate, 2),
+            "delta_12h_hpa": (round(delta_12h, 1)
+                              if delta_12h is not None else None),
+            "regime": regime, "points": points,
+            "method": ("sea-level pressure tendency per 3 h averaged "
+                       "over the 12 h centred on sunset (≥1.5 hPa/3 h "
+                       "is fast); a synoptic signal for whether to "
+                       "take tonight's sky or defer, not a guarantee")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -2365,6 +2507,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _meteor = meteor_watch(h, di, d, lat, twilight, _moon,
                            storm_veto=storm["veto"])
     _snow = snow_watch(h, di, i, score, az, storm_veto=storm["veto"])
+    _baro = barometer_watch(h, i, score, storm_veto=storm["veto"])
     _aurora = aurora_watch(w.get("_kp"), lat, lon, sunset_dt, twilight,
                            _moon,
                            night_cloud_pct=_meteor.get("night_cloud_pct"),
@@ -2419,7 +2562,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
-        "aurora": _aurora, "snow": _snow,
+        "aurora": _aurora, "snow": _snow, "barometer": _baro,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2483,6 +2626,11 @@ def briefing(t):
         elif fog.get("level") == "high":
             risk = (" One warning: fog or frost may form after dark — "
                     "lights on and brake early on the way home.")
+        elif (t.get("barometer") or {}).get("trend") == "falling_fast" \
+                and score >= 60:
+            risk = (" And the barometer is falling fast — a front is "
+                    "coming, so tonight is the sky to take; tomorrow "
+                    "likely worse.")
         elif ground.get("state") == "puddles":
             risk = (" Bonus: today's rain left puddles — shoot the "
                     "reflection with your phone just above the water.")
@@ -2505,6 +2653,11 @@ def briefing(t):
                 f"rainbow chance facing {rainbow['look_degrees']} "
                 f"degrees {rainbow['look_compass']} — worth stepping "
                 f"outside for.")
+    elif not risk and not storm.get("veto") and score < 40 \
+            and (t.get("barometer") or {}).get("trend") == "rising_fast":
+        risk = (" But the barometer is rising fast — clearing air is "
+                "on its way, so tomorrow or dawn is the sky to save "
+                "the ride for.")
     phrase = (t.get("phrase") or {}).get("en", "")
     tail = f" Your phrase for the ride: “{phrase}”" if phrase else ""
     text = lead + middle + risk + tail
@@ -2556,6 +2709,9 @@ def advice(t):
     sn = t.get("snow") or {}
     if sn.get("level") in ("high", "medium") and not storm.get("veto"):
         out.append(sn["headline"])
+    ba = t.get("barometer") or {}
+    if ba.get("level") == "notable" and not storm.get("veto"):
+        out.append(ba["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -2695,6 +2851,11 @@ def kit_list(t):
         add("🥾", "Waterproof boots + spare gloves",
             "snow underfoot and a cold ride home; wet gloves "
             "brake late", sn.get("level") == "high")
+    ba = t.get("barometer") or {}
+    if ba.get("trend") == "falling_fast" and t["rain_probability"] < 20:
+        add("🧥", "Waterproof shell",
+            "barometer falling fast — a front is coming and the "
+            "forecast can deteriorate before the ride home")
     gr = t.get("ground") or {}
     if gr.get("state") == "puddles":
         add("🧦", "Spare socks",
@@ -3216,6 +3377,9 @@ def calendar_feed(result):
                 + ([f"Snow: {d['snow']['headline']}"]
                    if (d.get("snow") or {}).get("level")
                    in ("high", "medium") else [])
+                + ([f"Barometer: {d['barometer']['headline']}"]
+                   if (d.get("barometer") or {}).get("level")
+                   == "notable" else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -3451,8 +3615,11 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul{margin:8px 0 0;padding-left:20px}
+.barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
+.barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
+.barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -3664,6 +3831,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <div class="ground" id="ground" aria-live="polite"></div>
 <div class="snow" id="snow" aria-live="polite"></div>
+<div class="barometer" id="barometer" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -3916,7 +4084,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -3971,6 +4139,16 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${sn.detail}</div>`+
   (sn.actions&&sn.actions.length?`<ul>`+sn.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${sn.method}.</div>`:'';
+ const ba=T.barometer;
+ $('barometer').innerHTML=ba?`<b>🧭 Barometer — is tonight's sky arriving or leaving?</b>`+
+  `<div style="margin-top:4px">${ba.headline}</div>`+
+  (ba.points&&ba.points.length>2?(()=>{const hs=ba.points.map(p=>p.hpa),lo=Math.min(...hs),hi=Math.max(...hs),rg=Math.max(1,hi-lo);
+    return `<div class="barospark" role="img" aria-label="Pressure ${ba.pressure_hpa} hPa at sunset, tendency ${ba.tendency_hpa_per_3h} hPa per 3 hours">`+
+    ba.points.map(p=>`<i class="${p.offset_hours===0?'now':''}" style="height:${Math.round(15+85*(p.hpa-lo)/rg)}%" title="${p.time} · ${p.hpa} hPa"></i>`).join('')+`</div>`+
+    `<div class="muted" style="display:flex;justify-content:space-between"><span>${ba.points[0].time} · ${ba.points[0].hpa} hPa</span><span>sunset ${ba.pressure_hpa} hPa</span><span>${ba.points[ba.points.length-1].time} · ${ba.points[ba.points.length-1].hpa} hPa</span></div>`;})():'')+
+  `<div class="muted" style="margin-top:4px">${ba.detail}</div>`+
+  (ba.actions&&ba.actions.length?`<ul>`+ba.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${ba.method}.</div>`:''; 
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -4255,6 +4433,7 @@ async function copyPlan(btn){
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
