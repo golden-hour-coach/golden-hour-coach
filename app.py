@@ -488,6 +488,120 @@ def ride_wind(wind, direction, gusts, az, ride_minutes):
             "gusts_kmh": gust, "outbound": out, "home": home,
             "leave_buffer_minutes": buffer, "summary": summary}
 
+def glare_coach(d, lat, sunset_dt, leave_dt, arrive_dt, az, low, mid, high,
+                visibility_km, score, storm_veto=False):
+    """Low-sun glare on the ride out — the hazard a good score creates.
+
+    The clearer the western sky, the more likely a rider heading toward
+    the sunset is staring into a sun sitting at eye level, and the more
+    likely oncoming drivers are too. Solar altitude at leave/arrive is
+    recovered from the same hour-angle geometry as the twilight timeline
+    (anchored on the forecast sunset, no extra API call); forecast cloud
+    then decides whether direct sun plausibly reaches the road. The
+    agent does not know the visitor's route, so it says plainly that
+    this applies to legs ridden toward the sunset direction. A
+    stay-home or storm-veto evening has no outbound ride to warn about.
+    """
+    base = {"applicable": False, "level": "none", "actions": [],
+            "method": ("solar altitude from hour-angle geometry anchored "
+                       "on the forecast sunset, direct-sun chance from "
+                       "forecast low/mid/high cloud and visibility")}
+    if storm_veto or score < 40:
+        base["headline"] = ("No outbound ride tonight, so no low-sun glare "
+                            "to plan around.")
+        return base
+    decl = math.radians(-23.44 * math.cos(
+        math.radians(360 / 365 * (d.timetuple().tm_yday + 10))))
+    phi = math.radians(max(-89.0, min(89.0, lat)))
+    cos_h = ((math.sin(math.radians(-0.833))
+              - math.sin(phi) * math.sin(decl))
+             / max(1e-6, math.cos(phi) * math.cos(decl)))
+    if cos_h < -1 or cos_h > 1:
+        base["level"] = "unknown"
+        base["headline"] = ("Sun-path geometry is degenerate at this "
+                            "latitude tonight — glare not assessed, "
+                            "never assumed away.")
+        return base
+    sunset_h = math.degrees(math.acos(cos_h))
+
+    def altitude(dt):
+        # 15° of hour angle per hour before the anchored sunset.
+        h = math.radians(sunset_h
+                         - (sunset_dt - dt).total_seconds() / 240)
+        sin_alt = (math.sin(phi) * math.sin(decl)
+                   + math.cos(phi) * math.cos(decl) * math.cos(h))
+        return math.degrees(math.asin(max(-1, min(1, sin_alt))))
+
+    alt_leave, alt_arrive = altitude(leave_dt), altitude(arrive_dt)
+    # Direct sun reaching the road: low cloud blocks it outright,
+    # mid/high cloud mostly diffuses it, thick haze softens the disc.
+    direct = ((1 - low / 100) * (1 - 0.35 * mid / 100)
+              * (1 - 0.20 * high / 100))
+    if visibility_km < 3:
+        direct *= 0.55
+    elif visibility_km < 8:
+        direct *= 0.8
+    # Glare peaks with the sun 1–8° up: at eye level, under a visor's
+    # edge. Higher sun is easier to shade; below the horizon it is gone.
+    def eye_factor(alt):
+        if alt <= 0:
+            return 0.0
+        if alt < 1:
+            return 0.55 + 0.45 * alt
+        if alt <= 8:
+            return 1.0
+        return max(0.15, 1 - (alt - 8) / 14)
+    risk = direct * max(eye_factor(alt_leave), eye_factor(alt_arrive))
+    level = ("high" if risk >= 0.55 else "medium" if risk >= 0.32
+             else "low" if risk >= 0.14 else "none")
+    facing = f"{round(az) % 360}° {COMPASS8[round(az / 45) % 8]}"
+    if level == "high":
+        headline = (f"Glare risk high on the ride out: the sun drops from "
+                    f"{alt_leave:.0f}° to {alt_arrive:.0f}° up while you "
+                    f"ride, near eye level toward {facing}, and low cloud "
+                    f"({low}%) is too thin to block it.")
+        actions = [
+            {"icon": "🕶️", "text": "Sunglasses or a cap brim for the ride "
+             "out — and clear lenses or bare eyes for the dark ride home; "
+             "swap at the spot, not on the move."},
+            {"icon": "🚗", "text": "Oncoming drivers face the same sun and "
+             "may not see you: front light on before dark, hi-vis if you "
+             "have it, extra care at junctions."},
+            {"icon": "🌳", "text": "Prefer a shaded parallel street or the "
+             "tree-lined side where you can; slow down where the road "
+             "turns straight into the sun."}]
+    elif level == "medium":
+        headline = (f"Glare risk medium on the ride out: sun "
+                    f"{alt_leave:.0f}°→{alt_arrive:.0f}° up toward "
+                    f"{facing}, with gaps in the cloud likely to let it "
+                    f"through in bursts.")
+        actions = [
+            {"icon": "🕶️", "text": "Bring sunglasses or a cap brim; swap "
+             "to clear lenses at the spot for the ride home."},
+            {"icon": "🚗", "text": "Drivers heading into the sun may miss "
+             "you — front light on early, care at junctions."}]
+    elif level == "low":
+        headline = (f"Glare risk low: sun {alt_leave:.0f}°→"
+                    f"{alt_arrive:.0f}° up toward {facing}, mostly "
+                    f"softened by cloud or haze.")
+        actions = [{"icon": "🧢", "text": "A cap brim is plenty; no "
+                    "special glare plan needed."}]
+    else:
+        headline = (f"No real glare expected on the ride out — cloud or "
+                    f"haze should keep the low sun ({alt_leave:.0f}°→"
+                    f"{alt_arrive:.0f}° up) off the road.")
+        actions = []
+    return {**base, "applicable": True, "level": level,
+            "risk_pct": round(100 * risk),
+            "direct_sun_pct": round(100 * direct),
+            "sun_altitude_leave_deg": round(alt_leave, 1),
+            "sun_altitude_arrive_deg": round(alt_arrive, 1),
+            "facing_degrees": round(az) % 360,
+            "headline": headline, "actions": actions,
+            "note": ("Applies to legs ridden toward the sunset direction; "
+                     "your actual route may turn away from it. Never "
+                     "stare at the sun to check.")}
+
 def choose_spot(score, wind, rain, aqi_value, visibility_km):
     """The agent picks tonight's spot from the conditions, not the calendar:
     an exceptional, calm, clear evening earns the hilltop; a strong score
@@ -1494,6 +1608,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     _ride_home = ride_home(h, i, sunset_dt, best_end, spot, score,
                            twilight, _rw, _moon)
     _fog_frost = fog_frost_watch(h, i, sunset_dt, score)
+    _glare = glare_coach(d, lat, sunset_dt, leave, arrive, az, low, mid,
+                         high, vis, score, storm_veto=storm["veto"])
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -1543,6 +1659,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
+        "glare": _glare,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -1579,6 +1696,9 @@ def advice(t):
     ff = t.get("fog_frost") or {}
     if ff.get("level") in ("high", "medium"):
         out.append(ff["headline"] + " " + ff["detail"])
+    gl = t.get("glare") or {}
+    if gl.get("level") in ("high", "medium"):
+        out.append("🕶️ " + gl["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -1685,6 +1805,11 @@ def kit_list(t):
     if ff.get("frost_level") in ("high", "medium"):
         add("🧤", "Warm gloves",
             "frost risk after dark — cold hands brake late", True)
+    gl = t.get("glare") or {}
+    if gl.get("level") in ("high", "medium"):
+        add("🕶️", "Sunglasses + clear lenses",
+            f"{gl['level']} low-sun glare on the ride out; swap to clear "
+            "for the dark ride home", gl["level"] == "high")
     if t["score"] >= 75:
         add("📷", "Mini tripod",
             "a strong sky deserves a steady timelapse")
@@ -2192,6 +2317,9 @@ def calendar_feed(result):
                 + [f"{s['time']} {s['icon']} {s['text']}" for s in d["plan"]]
                 + ([f"Pack: {', '.join(k['item'] for k in d['kit'])}"]
                    if d.get("kit") else [])
+                + ([f"Glare: {d['glare']['headline']}"]
+                   if (d.get("glare") or {}).get("level")
+                   in ("high", "medium") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -2427,8 +2555,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -2632,6 +2760,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="kit" id="kit"></div>
 <div class="budget" id="budget"></div>
 <div class="contingency" id="contingency" aria-live="polite"></div>
+<div class="glare" id="glare" aria-live="polite"></div>
 <div class="ridehome" id="ridehome" aria-live="polite"></div>
 <div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -2899,6 +3028,11 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${cg.headline}</div>`+
   cg.branches.map(b=>`<div class="branch"><span class="tag">${b.icon} ${b.label}</span>`+
    `<span><span class="cond">If ${b.condition.charAt(0).toLowerCase()+b.condition.slice(1)}:</span> ${b.action}</span></div>`).join(''):'';
+ const gl=T.glare;
+ $('glare').innerHTML=gl?`<b>🕶️ Low-sun glare — the ride out, planned too</b>`+
+  `<div style="margin-top:4px">${gl.headline}</div>`+
+  (gl.actions&&gl.actions.length?`<ul>`+gl.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  (gl.note?`<div class="muted" style="margin-top:6px">${gl.note}</div>`:''):'';
  const rh=T.ride_home;
  $('ridehome').innerHTML=rh?`<b>🏡 Ride home — the dark leg, planned too</b>`+
   `<div style="margin-top:4px">${rh.headline}</div>`+
@@ -3174,6 +3308,7 @@ async function copyPlan(btn){
   ...(SEL===0&&AUDIT&&AUDIT.pairs?['🪞 Self-audit: '+AUDIT.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
+  ...(T.glare&&['high','medium'].includes(T.glare.level)?['🕶️ '+T.glare.headline+' '+T.glare.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
