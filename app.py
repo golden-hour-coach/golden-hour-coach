@@ -801,6 +801,75 @@ def dawn_patrol(days):
             "tonight_score": ts, "tonight_sunset": tonight["sunset"],
             "tomorrow": dawn}
 
+def week_plan(days):
+    """Plan the week, not just tonight: rank all 7 evenings by a
+    risk-adjusted score (headline score minus half its ± uncertainty, so a
+    steady 72 beats a volatile 78), then commit to a strategy — one big
+    evening, a primary plus a backup, or a rest week when nothing earns
+    the ride. The agent spends the user's evenings like a budget instead
+    of chasing every MAYBE."""
+    ranked = []
+    for d in days:
+        pm = (d.get("confidence") or {}).get("plus_minus", 10)
+        dt = date.fromisoformat(d["date"])
+        ranked.append({
+            "date": d["date"], "weekday": dt.strftime("%a"),
+            "is_weekend": dt.weekday() >= 5,
+            "score": d["score"], "plus_minus": pm,
+            "risk_adjusted": d["score"] - round(pm / 2),
+            "decision": _decision(d["score"]),
+            "sunset": d["sunset"], "leave_by": d["leave_by"],
+            "spot": d["spot"]["name"], "ride_minutes": d["spot"]["ride_minutes"],
+            "fire_cloud": d["fire_cloud"],
+        })
+    ranked.sort(key=lambda r: (-r["risk_adjusted"], r["date"]))
+    for i, r in enumerate(ranked):
+        r["rank"] = i + 1
+    go = [r for r in ranked if r["score"] >= 60]
+    primary = go[0] if go else None
+    backup = go[1] if len(go) > 1 else None
+    if primary and backup:
+        strategy = "primary + backup"
+        headline = (f"Two evenings earn the ride — make {primary['weekday']} "
+                    f"{primary['date'][5:]} the main event, keep "
+                    f"{backup['weekday']} {backup['date'][5:]} as the backup.")
+    elif primary:
+        strategy = "one big evening"
+        headline = (f"One evening stands out: {primary['weekday']} "
+                    f"{primary['date'][5:]}. Save your energy for that one.")
+    elif ranked and ranked[0]["score"] >= 40:
+        strategy = "watch, don't chase"
+        headline = ("No evening earns a special trip this week — the best, "
+                    f"{ranked[0]['weekday']} {ranked[0]['date'][5:]} at "
+                    f"{ranked[0]['score']}/100, is a glance-from-the-window sky.")
+    else:
+        strategy = "rest week"
+        headline = ("A rest week: no evening in the next 7 clears even "
+                    "passing-by level. The agent keeps watching.")
+    picks = [r for r in (primary, backup) if r]
+    effort = sum(2 * r["ride_minutes"] for r in picks)
+    detail_bits = []
+    if primary:
+        detail_bits.append(
+            f"Primary {primary['date'][5:]}: {primary['score']}/100 "
+            f"(risk-adjusted {primary['risk_adjusted']}, ±{primary['plus_minus']}), "
+            f"leave by {primary['leave_by']} for {primary['spot']}.")
+    if backup:
+        detail_bits.append(
+            f"Backup {backup['date'][5:]}: {backup['score']}/100 "
+            f"(risk-adjusted {backup['risk_adjusted']}), leave by "
+            f"{backup['leave_by']} — only if the primary clouds over.")
+    if picks:
+        detail_bits.append(
+            f"Total riding if you do {'both' if backup else 'it'}: "
+            f"~{effort} min round trip; no need to chase the rest.")
+    return {"strategy": strategy, "headline": headline,
+            "detail": " ".join(detail_bits),
+            "primary": primary, "backup": backup,
+            "go_evenings": len(go), "ranked": ranked,
+            "method": ("ranked by risk-adjusted score = score − half the "
+                       "± uncertainty, so steady skies beat volatile ones")}
+
 def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo location"):
     w, aqi, cached_at = fetch_all(lat, lon, tz_name)
     tz = tzinfo_for(tz_name, tz_offset)
@@ -813,6 +882,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     best = max(days, key=lambda d: d["score"])
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
+            "week_plan": week_plan(days),
             "dawn_patrol": dawn_patrol(days),
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
@@ -1300,6 +1370,12 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
 
+<div class="card" id="weekplancard" style="display:none"><h3>🗓️ Week planner <span class="muted" style="font-size:13px">— the agent budgets your evenings, not just tonight</span></h3>
+<p style="margin:0 0 4px"><b id="weekPlanHeadline"></b></p>
+<div class="muted" id="weekPlanDetail"></div>
+<div id="weekPlanRanked" style="margin-top:10px"></div>
+<p class="muted" id="weekPlanMethod" style="margin:10px 0 0"></p></div>
+
 <div class="card"><h3>🌍 Tonight elsewhere <span class="muted" style="font-size:13px">— the same sky, scored in four cities</span></h3>
 <p class="muted" style="margin-top:0">Curious who gets the best sunset tonight? The agent scores
 London, New York, Tokyo and Sydney with the exact same formula and ranks them —
@@ -1343,7 +1419,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -1471,6 +1547,21 @@ function renderEvolution(evo){
   `<div class="evo-track">${points}</div><div class="muted" style="margin-top:7px"></div>`;
  box.lastElementChild.textContent=evo.summary;
 }
+function renderWeekPlan(wp){
+ const card=$('weekplancard');
+ if(!wp||!wp.ranked||!wp.ranked.length){card.style.display='none';return;}
+ card.style.display='block';
+ $('weekPlanHeadline').textContent='🤖 '+wp.headline;
+ $('weekPlanDetail').textContent=wp.detail||'';
+ const tag=r=>wp.primary&&r.date===wp.primary.date?' ⭐ primary':
+  wp.backup&&r.date===wp.backup.date?' 🛟 backup':'';
+ $('weekPlanRanked').innerHTML=wp.ranked.slice(0,3).map(r=>
+  `<div class="cityrow${r.rank===1?' best':''}"><span class="cityname">#${r.rank} ${r.weekday} ${r.date.slice(5)}${r.is_weekend?' 🎉':''}</span>`+
+  `<span class="bar"><i style="width:${r.risk_adjusted}%"></i></span>`+
+  `<span class="citymeta"><b>${r.score}</b>/100 · adj ${r.risk_adjusted} · ${r.decision}${tag(r)}</span></div>`).join('');
+ $('weekPlanMethod').textContent='How I chose: '+wp.method+
+  `. ${wp.go_evenings} GO evening${wp.go_evenings===1?'':'s'} this week — strategy: ${wp.strategy}.`;
+}
 async function load(){
  $('locstatus').textContent='Loading…';
  try{
@@ -1485,6 +1576,7 @@ async function load(){
    $('calldetail').textContent=c.detail;}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
+  WEEKPLAN=j.week_plan||null; renderWeekPlan(WEEKPLAN);
   DAWN=j.dawn_patrol||null;
   if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;
    $('dawncard').style.display='block';
@@ -1631,6 +1723,7 @@ async function copyPlan(btn){
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
   ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
+  ...(WEEKPLAN?[`🗓️ Week planner: ${WEEKPLAN.headline}`]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
