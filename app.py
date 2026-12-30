@@ -1215,6 +1215,7 @@ border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,
 .verdict{font-size:26px;font-weight:700}.muted{opacity:.85}
 .big{font-size:20px;font-weight:650}
 .count{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums}
+.nowphase{margin-top:10px;padding:10px 14px;border-radius:12px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);line-height:1.5}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .stat{background:rgba(0,0,0,.18);border-radius:16px;padding:14px}
 .stat b{display:block;font-size:22px;margin-top:2px}
@@ -1376,6 +1377,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><div class="muted">Best window countdown</div>
 <div class="count" id="count">…</div><div class="muted" id="window"></div>
+<div class="nowphase" id="nowphase" aria-live="polite">🤖 Right-now coach warming up…</div>
 <svg viewBox="0 0 320 142" style="width:100%;max-width:460px;display:block;margin:8px auto 0" role="img" aria-label="Sun path from sunrise to sunset, golden hour highlighted">
  <path d="M25 115 A135 135 0 0 1 295 115" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3" stroke-dasharray="2 6" stroke-linecap="round"/>
  <path id="goldenArc" fill="none" stroke="#ffd166" stroke-width="8" stroke-linecap="round"/>
@@ -1739,9 +1741,76 @@ function drawSunPath(){
   :now>ss?'The sun is down for '+T.date.slice(5)
   :`☀️ ${Math.round(100*f(now))}% of daylight gone · golden hour (gold arc) starts ${T.best_window.split('–')[0]}`;
 }
+// Right-now coach: the agent turns the static plan into one live instruction
+// for this exact minute — pack, leave, ride, settle, shoot, stay for the
+// afterglow, head home — and mirrors it into the tab title, so a background
+// tab still tells you when to move. Times come from the plan's ISO stamps
+// (place timezone included), so the minute maths is right wherever you are.
+function renderNowPhase(now){
+ const box=$('nowphase'); if(!box||!T)return;
+ const mins=d=>Math.max(0,Math.round((d-now)/60000));
+ const hm=m=>m>=60?Math.floor(m/60)+'h'+(m%60?' '+(m%60)+'m':''):m+' min';
+ let html,title='Golden Hour Coach 🌇';
+ if(!WEEK.length||T.date!==WEEK[0].date){
+  html='🗓️ <b>Planning ahead</b> — you are previewing '+T.date.slice(5)+
+   '; the live right-now coach follows today.';
+ }else{
+  const buf=(T.ride_wind&&T.ride_wind.leave_buffer_minutes)||0;
+  const leave=new Date(new Date(T.leave_iso)-buf*60000);
+  const gs=new Date(T.best_start_iso), ss=new Date(T.sunset_iso),
+        ge=new Date(T.best_end_iso), arrive=new Date(gs-10*60000);
+  const face=T.compass_degrees+'° '+T.compass;
+  const lb=T.leave_by.split(':').map(Number);
+  const leaveClock=String(Math.floor((lb[0]*60+lb[1]-buf+1440)%1440/60)).padStart(2,'0')+
+   ':'+String((lb[0]*60+lb[1]-buf+1440)%60).padStart(2,'0');
+  if(T.score<40){
+   if(now<gs){html='🪟 <b>Stay-home evening</b> ('+T.score+'/100) — no ride; glance '+
+     face+' around '+T.sunset+', in '+hm(mins(ss))+'.';
+    title='🪟 Glance '+face+' at '+T.sunset+' · '+T.score+'/100';}
+   else if(now<=ge){html='🪟 <b>Window glance, now</b> — face '+face+
+     '; the glow fades by '+T.best_window.split('–')[1]+'.';
+    title='🪟 Window glance now · '+T.score+'/100';}
+   else{html='🌙 <b>Done for today</b> — save the ride for a better sky.'+
+     (WEEK[1]?' Tomorrow scores '+WEEK[1].score+'/100, leave by '+WEEK[1].leave_by+'.':'');}
+  }else if(now<new Date(leave-30*60000)){
+   html='⏳ <b>Not yet</b> — leave in '+hm(mins(leave))+' (by '+leaveClock+
+    (buf?', incl. '+buf+' min headwind buffer':'')+') for '+T.spot.name+
+    '. Pack the kit and practise today’s phrase meanwhile.';
+   title='🚲 Leave in '+hm(mins(leave))+' · '+T.score+'/100';
+  }else if(now<leave){
+   html='🎒 <b>Almost time</b> — leave in '+hm(mins(leave))+' for '+T.spot.name+
+    '. Lights charged, face '+face+' when you get there.';
+   title='🎒 Leave in '+hm(mins(leave))+' · '+T.score+'/100';
+  }else if(now<arrive){
+   html='🚲 <b>Ride now</b> — you should be on your way to '+T.spot.name+
+    ' ('+T.spot.ride_minutes+' min); golden hour starts '+T.best_window.split('–')[0]+'.';
+   title='🚲 Ride now · golden hour '+T.best_window.split('–')[0];
+  }else if(now<gs){
+   html='📍 <b>Settle in</b> — golden hour starts in '+hm(mins(gs))+
+    '. Face '+face+', frame a foreground silhouette.';
+   title='📍 Golden hour in '+hm(mins(gs))+' · face '+face;
+  }else if(now<ss){
+   html='🌇 <b>Golden hour is live</b> — sunset in '+hm(mins(ss))+' at '+T.sunset+
+    ', face '+face+'. This is the light you came for.';
+   title='🌇 Sunset in '+hm(mins(ss))+' · face '+face;
+  }else if(now<=ge){
+   html='🔥 <b>Afterglow — don’t leave yet</b> — '+(T.fire_cloud==='high'?
+    'the best colour often peaks 10–15 min after sunset; ':'')+
+    'the window closes in '+hm(mins(ge))+'.';
+   title='🔥 Afterglow · '+hm(mins(ge))+' left';
+  }else{
+   html='🌙 <b>Done — head home</b>, lights on. Rate the sky you got below so '+
+    'the agent calibrates.'+(WEEK[1]?' Tomorrow scores '+WEEK[1].score+
+    '/100, leave by '+WEEK[1].leave_by+'.':'');
+  }
+ }
+ if(box.dataset.txt!==html){box.dataset.txt=html;box.innerHTML=html;}
+ if(document.title!==title)document.title=title;
+}
 function tick(){
  if(!T)return;
  drawSunPath();
+ renderNowPhase(new Date());
  const fmt=s=>`${String(Math.floor(s/3600)).padStart(2,'0')}:${String(Math.floor(s%3600/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
  let start=new Date(T.best_start_iso), end=new Date(T.best_end_iso), now=new Date();
  let label='';
