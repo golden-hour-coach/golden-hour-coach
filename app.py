@@ -8,7 +8,7 @@ journal to Box through a Sprites connector — so the Sprite never holds the
 Box token. Configure your own coordinates via HOME_LAT / HOME_LON /
 HOME_TZ / HOME_TZ_OFFSET environment variables. Stdlib only.
 """
-import hashlib, json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
+import gzip, hashlib, json, math, os, re, threading, time, urllib.request, urllib.parse, urllib.error
 from xml.sax.saxutils import escape as xml_escape
 from datetime import datetime, timezone, timedelta, date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2685,6 +2685,270 @@ def sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, visibility_km,
                        "actually bends the light is invisible to "
                        "the forecast")}
 
+# JPL approximate Keplerian elements (valid 1800-2050): a (AU), e,
+# inclination, mean longitude, longitude of perihelion, longitude of
+# ascending node (degrees), then rates per Julian century.
+_PLANET_ELEMENTS = {
+    "Mercury": (0.38709927, 0.20563593, 7.00497902, 252.25032350,
+                77.45779628, 48.33076593, 0.00000037, 0.00001906,
+                -0.00594749, 149472.67411175, 0.16047689, -0.12534081),
+    "Venus": (0.72333566, 0.00677672, 3.39467605, 181.97909950,
+              131.60246718, 76.67984255, 0.00000390, -0.00004107,
+              -0.00078890, 58517.81538729, 0.00268329, -0.27769418),
+    "Earth": (1.00000261, 0.01671123, -0.00001531, 100.46457166,
+              102.93768193, 0.0, 0.00000562, -0.00004392,
+              -0.01294668, 35999.37244981, 0.32327364, 0.0),
+    "Mars": (1.52371034, 0.09339410, 1.84969142, -4.55343205,
+             -23.94362959, 49.55953891, 0.00001847, 0.00007882,
+             -0.00813131, 19140.30268499, 0.44441088, -0.29257343),
+    "Jupiter": (5.20288700, 0.04838624, 1.30439695, 34.39644051,
+                14.72847983, 100.47390909, -0.00011607, -0.00013253,
+                -0.00183714, 3034.74612775, 0.21252668, 0.20469106),
+    "Saturn": (9.53667594, 0.05386179, 2.48599187, 49.95424423,
+               92.59887831, 113.66242448, -0.00125060, -0.00050991,
+               0.00193609, 1222.49362201, -0.41897216, -0.28867794),
+}
+# name -> (icon, colour/character, brightness rank, optics note)
+_PLANET_LOOK = {
+    "Mercury": ("☿️", "a shy point hugging the twilight", 1.5,
+                "binoculars help, but sweep only after the sun is "
+                "fully down"),
+    "Venus": ("♀️", "dazzling white, by far the brightest thing "
+              "after the moon", 5.0,
+              "binoculars may show its crescent phase"),
+    "Mars": ("♂️", "a steady orange-red point", 3.0,
+             "its colour is the giveaway — no star is that orange"),
+    "Jupiter": ("♃", "cream-white and outshining every star", 4.0,
+                "steady binoculars show up to four moons in a line"),
+    "Saturn": ("🪐", "a steady golden point that does not twinkle",
+               2.5, "the rings need a telescope; to the eye it is "
+               "the calm golden 'star'"),
+}
+
+def _helio_xyz(name, dt_utc):
+    """Heliocentric ecliptic position (AU) from Keplerian elements."""
+    el = _PLANET_ELEMENTS[name]
+    T = ((dt_utc - datetime(2000, 1, 1, 12, tzinfo=timezone.utc))
+         .total_seconds() / 86400 / 36525)
+    a, e, inc, mean_long, long_peri, node = (
+        el[k] + el[k + 6] * T for k in range(6))
+    arg_peri = math.radians(long_peri - node)
+    mean_anom = math.radians((mean_long - long_peri) % 360)
+    ecc_anom = mean_anom + e * math.sin(mean_anom)
+    for _ in range(12):  # Newton solve of Kepler's equation
+        ecc_anom -= ((ecc_anom - e * math.sin(ecc_anom) - mean_anom)
+                     / (1 - e * math.cos(ecc_anom)))
+    xp = a * (math.cos(ecc_anom) - e)
+    yp = a * math.sqrt(1 - e * e) * math.sin(ecc_anom)
+    true_anom = math.atan2(yp, xp)
+    r = math.hypot(xp, yp)
+    inc, node = math.radians(inc), math.radians(node)
+    u = true_anom + arg_peri
+    return (r * (math.cos(node) * math.cos(u)
+                 - math.sin(node) * math.sin(u) * math.cos(inc)),
+            r * (math.sin(node) * math.cos(u)
+                 + math.cos(node) * math.sin(u) * math.cos(inc)),
+            r * math.sin(u) * math.sin(inc))
+
+def _planet_altaz(name, dt, lat, lon, earth=None):
+    """Altitude, azimuth, solar elongation and distance for a planet."""
+    dt_utc = dt.astimezone(timezone.utc)
+    ex, ey, ez = earth or _helio_xyz("Earth", dt_utc)
+    px, py, pz = _helio_xyz(name, dt_utc)
+    x, y, z = px - ex, py - ey, pz - ez
+    eps = math.radians(23.43928)  # obliquity of the ecliptic
+    yeq = y * math.cos(eps) - z * math.sin(eps)
+    zeq = y * math.sin(eps) + z * math.cos(eps)
+    dist = math.sqrt(x * x + y * y + z * z)
+    ra = math.degrees(math.atan2(yeq, x)) % 360
+    dec = math.degrees(math.asin(zeq / dist))
+    days = ((dt_utc - datetime(2000, 1, 1, 12, tzinfo=timezone.utc))
+            .total_seconds() / 86400)
+    lst = (280.46061837 + 360.98564736629 * days + lon) % 360
+    hour = math.radians((lst - ra + 540) % 360 - 180)
+    phi, decr = math.radians(lat), math.radians(dec)
+    alt = math.degrees(math.asin(
+        math.sin(decr) * math.sin(phi)
+        + math.cos(decr) * math.cos(phi) * math.cos(hour)))
+    az = (math.degrees(math.atan2(
+        math.sin(hour),
+        math.cos(hour) * math.sin(phi)
+        - math.tan(decr) * math.cos(phi))) + 180) % 360
+    earth_dist = math.sqrt(ex * ex + ey * ey + ez * ez)
+    elong = math.degrees(math.acos(max(-1.0, min(1.0,
+        (-ex * x - ey * y - ez * z) / (earth_dist * dist)))))
+    return alt, az, elong, dist
+
+def planet_watch(sunset_dt, lat, lon, low, mid, high, visibility_km,
+                 score, twilight=None, moon=None, storm_veto=False):
+    """After the afterglow: which planets own tonight's sky?
+
+    The sunset plan ends at true night, but the best reason to stay
+    out is often a planet. Positions come from JPL's approximate
+    Keplerian elements (no extra API call, good to about a degree —
+    plenty for a compass bearing and a fist-width altitude). Each
+    naked-eye planet is placed at blue-hour end, then scanned
+    through the evening for its rise/set across the useful 8-degree
+    line, and judged against the same forecast cloud that scored
+    the sunset. A planet within 12 degrees of the sun is honestly
+    reported lost in the glare, never promised."""
+    civil = None
+    if twilight:
+        civil = next((ph["minutes_from_sunset"]
+                      for ph in twilight["phases"]
+                      if ph["key"] == "civil_dusk"), None)
+    dusk_offset = civil if civil is not None else 45
+    dusk = sunset_dt + timedelta(minutes=dusk_offset)
+    cloud = max(low, mid, round(high * 0.6))
+    planets = []
+    for name in ("Mercury", "Venus", "Mars", "Jupiter", "Saturn"):
+        icon, look, rank, optics = _PLANET_LOOK[name]
+        alt, az, elong, dist = _planet_altaz(name, dusk, lat, lon)
+        # Scan the evening in 15-minute steps for the useful-altitude
+        # crossings: first rise to 8 degrees, and set back below it.
+        rise_at = set_at = None
+        prev_alt = None
+        for step in range(0, 41):  # sunset .. sunset+10 h
+            at = sunset_dt + timedelta(minutes=15 * step)
+            a_now = _planet_altaz(name, at, lat, lon)[0]
+            if prev_alt is not None:
+                if prev_alt < 8 <= a_now and rise_at is None \
+                        and at >= dusk:
+                    rise_at = at
+                if prev_alt >= 8 > a_now and at > dusk \
+                        and set_at is None:
+                    set_at = at
+            prev_alt = a_now
+        if elong < 12:
+            status = "too_close_to_sun"
+            note = (f"only {elong:.0f}° from the sun — lost in the "
+                    "glare tonight")
+        elif alt >= 8:
+            status = "visible"
+            note = (f"≈{alt:.0f}° up facing {round(az) % 360}° "
+                    f"{COMPASS8[round(az / 45) % 8]} at blue-hour end"
+                    + (f", sinks below useful height ≈{set_at:%H:%M}"
+                       if set_at else ", up for the evening"))
+        elif alt >= 3:
+            status = "low"
+            note = (f"low at blue-hour end, ≈{alt:.0f}° up facing "
+                    f"{round(az) % 360}° "
+                    f"{COMPASS8[round(az / 45) % 8]} — needs a clear "
+                    "horizon that way")
+        elif rise_at is not None:
+            r_alt, r_az, _, _ = _planet_altaz(name, rise_at, lat, lon)
+            status = "rising_later"
+            note = (f"below the horizon at dusk, climbs to a useful "
+                    f"height ≈{rise_at:%H:%M} facing "
+                    f"{round(r_az) % 360}° "
+                    f"{COMPASS8[round(r_az / 45) % 8]}")
+        else:
+            status = "not_evening"
+            note = "not an evening planet tonight (morning sky or " \
+                   "below the horizon all evening)"
+        planets.append({
+            "name": name, "icon": icon, "look": look, "optics": optics,
+            "status": status, "note": note,
+            "altitude_deg": round(alt), "azimuth_deg": round(az) % 360,
+            "compass": COMPASS8[round(az / 45) % 8],
+            "elongation_deg": round(elong),
+            "distance_au": round(dist, 2),
+            "rise_time": f"{rise_at:%H:%M}" if rise_at else None,
+            "set_time": f"{set_at:%H:%M}" if set_at else None,
+            "_rank": rank,
+        })
+    up = [pl for pl in planets if pl["status"] in ("visible", "low")]
+    rising = [pl for pl in planets if pl["status"] == "rising_later"]
+    best = (max(up, key=lambda pl: pl["_rank"] + pl["altitude_deg"] / 30)
+            if up else
+            max(rising, key=lambda pl: pl["_rank"]) if rising else None)
+    for pl in planets:
+        del pl["_rank"]
+    if best and best["status"] == "visible" \
+            and best["altitude_deg"] >= 15 and cloud < 55:
+        level = "promising"
+    elif (up or rising) and cloud < 70:
+        level = "possible"
+    elif up or rising:
+        level = "watch"
+    else:
+        level = "unlikely"
+    dusk_label = f"{dusk:%H:%M}"
+    if storm_veto and level in ("promising", "possible"):
+        headline = (f"🪐 {best['name']} would own the post-sunset sky "
+                    f"tonight, but the thunderstorm veto wins — "
+                    "planet-watching from indoors only.")
+    elif level == "promising":
+        headline = (f"🪐 {best['name']} is tonight's planet: at "
+                    f"blue-hour end ({dusk_label}) it stands "
+                    f"≈{best['altitude_deg']}° up facing "
+                    f"{best['azimuth_deg']}° {best['compass']} — "
+                    f"{best['look']}. Stay past the afterglow for it.")
+    elif level == "possible" and best["status"] == "rising_later":
+        headline = (f"🪐 No bright planet at dusk, but {best['name']} "
+                    f"climbs into view later — {best['note']}. "
+                    "Worth a second trip outside.")
+    elif level == "possible":
+        headline = (f"🪐 {best['name']} is up after sunset: "
+                    f"{best['note']} — {best['look']}.")
+    elif level == "watch":
+        headline = (f"🪐 {best['name']} is geometrically up tonight "
+                    f"({best['note']}), but forecast cloud "
+                    f"({cloud}%) will likely hide it — check for gaps.")
+    elif cloud >= 70 and best:
+        headline = (f"☁️ {best['name']} is up there tonight "
+                    f"({best['note']}), but cloud ({cloud}%) should "
+                    "hide the planets along with the stars.")
+    else:
+        headline = ("🪐 No naked-eye planet owns tonight's evening "
+                    "sky — the bright ones are morning objects or "
+                    "too close to the sun right now.")
+    actions = []
+    if best and level in ("promising", "possible") and not storm_veto:
+        if best["status"] in ("visible", "low"):
+            fists = max(1, round(best["altitude_deg"] / 10))
+            actions.append({"icon": "✊", "text": (
+                f"Face {best['azimuth_deg']}° {best['compass']} at "
+                f"{dusk_label} and stack about {fists} fist"
+                f"{'s' if fists > 1 else ''} (one fist ≈10°) above "
+                f"the horizon: {best['name']} is the steady point "
+                "that does not twinkle like a star.")})
+        elif best["rise_time"]:
+            actions.append({"icon": "⏰", "text": (
+                f"Set a nudge for {best['rise_time']}: {best['name']} "
+                f"reaches a useful height facing "
+                f"{best['azimuth_deg']}° {best['compass']} then and "
+                "climbs roughly a fist every 40 minutes after.")})
+        actions.append({"icon": "🔭", "text": (
+            f"{best['name']}: {best['optics']}.")})
+        others = [pl for pl in planets if pl is not best
+                  and pl["status"] in ("visible", "low",
+                                       "rising_later")]
+        if others:
+            actions.append({"icon": "🪐", "text": (
+                "Also tonight: " + "; ".join(
+                    f"{pl['name']} — {pl['note']}" for pl in others)
+                + ".")})
+    moon_note = ""
+    if moon and moon.get("illumination_pct", 0) >= 70:
+        moon_note = (f" The {moon['illumination_pct']}% moon washes "
+                     "out faint stars but barely dents a bright "
+                     "planet.")
+    detail = (f"Why: positions at blue-hour end ({dusk_label}) from "
+              f"orbital geometry; forecast cloud {cloud}% (low "
+              f"{low}% / mid {mid}% / high {high}%), visibility "
+              f"{visibility_km:.0f} km.{moon_note}")
+    return {"level": level, "dusk_time": dusk_label,
+            "best": best["name"] if best else None,
+            "planets": planets, "headline": headline,
+            "detail": detail, "actions": actions,
+            "method": ("planet positions from JPL approximate "
+                       "Keplerian orbital elements (no extra API "
+                       "call, good to about a degree — enough for a "
+                       "compass bearing and fist-width altitude), "
+                       "judged against the forecast cloud at the "
+                       "sunset hour, which may drift by dusk")}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -2850,6 +3114,22 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                            _moon,
                            night_cloud_pct=_meteor.get("night_cloud_pct"),
                            storm_veto=storm["veto"])
+    _planets = planet_watch(sunset_dt, lat, lon, low, mid, high, vis,
+                            score, twilight=twilight, moon=_moon,
+                            storm_veto=storm["veto"])
+    if _planets["level"] == "promising" and score >= 40 \
+            and not storm["veto"]:
+        _best_pl = next(pl for pl in _planets["planets"]
+                        if pl["name"] == _planets["best"])
+        step = {"time": _planets["dusk_time"], "icon": "🪐",
+                "text": (f"Planet watch: {_best_pl['name']} "
+                         f"≈{_best_pl['altitude_deg']}° up facing "
+                         f"{_best_pl['azimuth_deg']}° "
+                         f"{_best_pl['compass']} — stay past the "
+                         "afterglow")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -2901,7 +3181,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
-        "optical": _optical, "sun_disc": _disc,
+        "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -2989,6 +3269,10 @@ def briefing(t):
                     f"{_sd['last_sliver']} — a green flash is "
                     f"possible tonight, about "
                     f"{_sd['green_flash_chance_pct']} percent.")
+        elif (t.get("planets") or {}).get("level") == "promising":
+            _pl = t["planets"]
+            risk = (f" And stay past the afterglow for "
+                    f"{_pl['best']}, tonight's planet.")
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
                     "meteors are on tonight.")
@@ -3008,6 +3292,11 @@ def briefing(t):
         _op = t["optical"]
         risk = (f" One exception: {_op['best_name']} is promising "
                 f"tonight — a window glance may still pay off.")
+    elif not risk and not storm.get("veto") and score < 40 \
+            and (t.get("planets") or {}).get("level") == "promising":
+        risk = (f" One exception: after dark, "
+                f"{t['planets']['best']} is up — worth stepping "
+                "outside for once the sky is dark.")
     elif not risk and not storm.get("veto") and score < 40 \
             and (t.get("barometer") or {}).get("trend") == "rising_fast":
         risk = (" But the barometer is rising fast — clearing air is "
@@ -3075,6 +3364,10 @@ def advice(t):
     if sd.get("level") in ("promising", "possible") \
             and not storm.get("veto"):
         out.append(sd["headline"])
+    pl = t.get("planets") or {}
+    if pl.get("level") in ("promising", "possible") \
+            and not storm.get("veto"):
+        out.append(pl["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -3158,6 +3451,18 @@ def photo_tips(t):
                        f"last sliver {sd['last_sliver']} — the green "
                        f"rim lasts 1–2 seconds; watch the screen, "
                        f"never stare at the disc.")
+    pl = t.get("planets") or {}
+    if pl.get("level") == "promising" \
+            and not (t.get("storm") or {}).get("veto"):
+        _bp = next((x for x in pl.get("planets") or []
+                    if x["name"] == pl.get("best")), {})
+        tips.insert(1, f"🪐 Planet shot: {_bp.get('name', 'the planet')} "
+                       f"≈{_bp.get('altitude_deg', '?')}° up facing "
+                       f"{_bp.get('azimuth_deg', '?')}° "
+                       f"{_bp.get('compass', '')} at blue-hour end — "
+                       "tripod, widest aperture, ISO 800, 2–5 s with a "
+                       "dark foreground silhouette; longer trails the "
+                       "stars.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -3776,6 +4081,9 @@ def calendar_feed(result):
                 + ([f"Sun disc: {d['sun_disc']['headline']}"]
                    if (d.get("sun_disc") or {}).get("level")
                    in ("promising", "possible") else [])
+                + ([f"Planets: {d['planets']['headline']}"]
+                   if (d.get("planets") or {}).get("level")
+                   in ("promising", "possible") else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -4011,8 +4319,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.optical,.sundisc,.planets{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.optical ul,.sundisc ul,.planets ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -4230,6 +4538,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="barometer" id="barometer" aria-live="polite"></div>
 <div class="optical" id="optical" aria-live="polite"></div>
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
+<div class="planets" id="planets" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
@@ -4482,7 +4791,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -4561,6 +4870,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${sd.detail}</div>`+
   (sd.actions&&sd.actions.length?`<ul>`+sd.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${sd.method}.</div>`:''; 
+ const pl=T.planets;
+ $('planets').innerHTML=pl?`<b>🪐 Planet watch — who owns the sky after dark</b>`+
+  `<div style="margin-top:4px">${pl.headline}</div>`+
+  (pl.planets&&pl.planets.length?`<ul>`+pl.planets.map(x=>`<li>${x.icon} <b>${x.name}</b> — ${x.note} <span class="muted">(${x.look})</span></li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:4px">${pl.detail}</div>`+
+  (pl.actions&&pl.actions.length?`<ul>`+pl.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${pl.method}.</div>`:''; 
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -4848,6 +5164,7 @@ async function copyPlan(btn){
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
@@ -5182,10 +5499,17 @@ class H(BaseHTTPRequestHandler):
             body = json.dumps(body, ensure_ascii=False).encode()
         elif isinstance(body, str):
             body = body.encode()
+        headers = dict(headers or {})
+        if (status == 200 and len(body) > 1024
+                and "gzip" in (self.headers.get("Accept-Encoding")
+                               or "")):
+            body = gzip.compress(body, compresslevel=6)
+            headers["Content-Encoding"] = "gzip"
+            headers["Vary"] = "Accept-Encoding"
         self.send_response(status)
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(len(body)))
-        for k, v in (headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
