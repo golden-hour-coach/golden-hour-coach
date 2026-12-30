@@ -215,6 +215,53 @@ def moon_tonight(sunset_dt, lat, low, mid, visibility_km, twilight):
             "verdict": verdict,
             "note": "Computed from the 29.53-day lunar cycle; no extra API call."}
 
+def _mix_rgb(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * max(0.0, min(1.0, t))) for i in range(3))
+
+def _hex(rgb):
+    return "#%02x%02x%02x" % rgb
+
+def palette(score, low, mid, high, aqi_value, visibility_km):
+    """Tonight's predicted colour palette, from the same forecast.
+
+    Five stops from zenith to afterglow. Saturation follows the score;
+    high/mid cloud pulls the upper stops pink (that is the canvas that
+    catches the colour), low cloud darkens the horizon stop, and haze
+    (poor AQI or low visibility) drags the horizon toward amber-brown.
+    It is a prediction to plan a photo or a palette around, labelled as
+    such — the sky still gets the final say."""
+    s = score / 100
+    haze = 0.0
+    if aqi_value is not None and aqi_value > 100:
+        haze = min(1.0, (aqi_value - 100) / 100)
+    if visibility_km < 10:
+        haze = max(haze, (10 - visibility_km) / 10)
+    canvas = max(mid, high) / 100  # cloud that can catch colour
+    zenith = _mix_rgb((72, 86, 112), (34, 14, 80), s)
+    upper = _mix_rgb(_mix_rgb((126, 130, 140), (168, 42, 91), s),
+                     (255, 150, 170), 0.35 * canvas * s)
+    middle = _mix_rgb((150, 145, 140), (247, 110, 80), s)
+    horizon = _mix_rgb((172, 168, 158), (255, 170, 60), s)
+    horizon = _mix_rgb(horizon, (150, 95, 55), 0.55 * haze)
+    horizon = _mix_rgb(horizon, (52, 42, 76), 0.45 * low / 100)
+    afterglow = _mix_rgb((140, 135, 130), (255, 205, 110), s)
+    afterglow = _mix_rgb(afterglow, (200, 130, 70), 0.4 * haze)
+    stops = [
+        ("Zenith", zenith, "deep violet" if s >= 0.6 else "slate blue-grey"),
+        ("Upper sky", upper, "fire-cloud pink" if canvas >= 0.25 and s >= 0.6
+         else "dusty rose" if s >= 0.4 else "pale grey-rose"),
+        ("Mid sky", middle, "ember coral" if s >= 0.6 else "muted apricot"),
+        ("Horizon", horizon, "haze amber" if haze >= 0.4 else
+         "low-cloud plum" if low >= 50 else
+         "molten gold" if s >= 0.6 else "soft straw"),
+        ("Afterglow", afterglow, "last-light honey" if s >= 0.6 else "fading cream"),
+    ]
+    return {"stops": [{"name": n, "hex": _hex(c), "tone": tone}
+                      for n, c, tone in stops],
+            "note": ("Predicted from score, cloud layers, air quality and "
+                     "visibility — tap a swatch to copy its hex for a photo "
+                     "edit or a design palette.")}
+
 def choose_spot(score, wind, rain, aqi_value, visibility_km):
     """The agent picks tonight's spot from the conditions, not the calendar:
     an exceptional, calm, clear evening earns the hilltop; a strong score
@@ -452,6 +499,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
         "twilight": twilight, "dawn": dawn,
         "moon": moon_tonight(sunset_dt, lat, low, mid, vis, twilight),
+        "palette": palette(score, low, mid, high, a[0], vis),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
@@ -1045,6 +1093,13 @@ border:1px solid rgba(255,255,255,.35)}
 .twilight .strip i{display:block;height:100%}
 .twilight .phases{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;line-height:1.5}
 .twilight .phases b{font-variant-numeric:tabular-nums}
+.palette{display:flex;gap:8px;margin-top:12px}
+.swatch{flex:1;border-radius:14px;padding:34px 8px 8px;cursor:pointer;text-align:center;
+border:1px solid rgba(255,255,255,.35);font-size:12px;line-height:1.45;
+text-shadow:0 1px 5px rgba(0,0,0,.75)}
+.swatch b{display:block;font-size:13px}
+.swatch:hover{transform:translateY(-2px)}
+@media(max-width:640px){.palette{flex-wrap:wrap}.swatch{min-width:29%}}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -1099,7 +1154,9 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <div class="band" id="bandHigh"></div><div class="band" id="bandMid"></div>
  <div class="sun-disc" id="skySun"></div><div class="band" id="bandLow"></div>
  <div class="horizon"></div><div class="face" id="skyFace"></div></div>
-<div class="muted" id="skyCaption" style="margin-top:10px"></div></div>
+<div class="muted" id="skyCaption" style="margin-top:10px"></div>
+<div class="palette" id="palette" role="group" aria-label="Predicted sunset colour palette, tap a swatch to copy its hex"></div>
+<div class="muted" id="paletteNote" style="margin-top:8px"></div></div>
 
 <div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
 <ul id="phototips"></ul></div>
@@ -1218,6 +1275,23 @@ function renderSky(){
    :'A flat, grey evening is likely — the preview is honest about it.')
   +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`:'')
   +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
+ renderPalette();
+}
+function renderPalette(){
+ const p=T.palette, box=$('palette');
+ if(!p||!p.stops){box.innerHTML='';$('paletteNote').textContent='';return;}
+ box.innerHTML=p.stops.map(s=>
+  `<div class="swatch" role="button" tabindex="0" title="Copy ${s.hex}" `+
+  `style="background:${s.hex}" onclick="copyHex(this,'${s.hex}')" `+
+  `onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();copyHex(this,'${s.hex}')}"`+
+  `><b>${s.name}</b>${s.tone}<br>${s.hex}</div>`).join('');
+ $('paletteNote').textContent='🎨 Tonight’s predicted palette — '+p.note;
+}
+async function copyHex(el,hex){
+ try{await navigator.clipboard.writeText(hex);
+  const old=el.innerHTML; el.innerHTML='<b>✅ Copied</b>'+hex;
+  setTimeout(()=>el.innerHTML=old,1400);
+ }catch(e){$('paletteNote').textContent='🎨 '+hex+' — copy it manually.';}
 }
 function kitKey(){return 'ghc-kit-'+T.date}
 function packedKit(){try{return JSON.parse(localStorage.getItem(kitKey())||'[]')}catch(e){return[]}}
@@ -1446,6 +1520,7 @@ async function copyPlan(btn){
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
+  ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
   ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
  try{await navigator.clipboard.writeText(lines.join('\n'));
