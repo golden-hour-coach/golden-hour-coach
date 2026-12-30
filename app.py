@@ -107,7 +107,8 @@ def _fetch_once(lat, lon, tz_name):
     q = urllib.parse.urlencode({
         "latitude": lat, "longitude": lon, "timezone": tz_name,
         "hourly": "cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility,"
-                  "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,wind_speed_10m,"
+                  "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,"
+                  "dew_point_2m,relative_humidity_2m,wind_speed_10m,"
                   "wind_direction_10m,wind_gusts_10m,weather_code",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
@@ -1151,6 +1152,118 @@ def ride_home(h, i, sunset_dt, best_end, spot, score, twilight, rw, moon):
                      "twilight timeline.")}
 
 
+def fog_frost_watch(h, i, sunset_dt, score):
+    """Fog and frost: the ride-home hazards the sky score cannot see.
+
+    A clear, calm sunset is exactly the setup that lets the ground cool
+    to the dew point after dark — fog forming on the ride home, and in
+    winter frost or ice on bridges and shaded corners. The agent watches
+    the temperature/dew-point spread, humidity, visibility and wind
+    from the sunset hour through the next three hours: a spread closing
+    to ~1°C with saturated, calm air means fog is likely; air at or
+    below freezing with moisture to deposit means frost. Missing
+    dew-point data reports 'unknown', never an assumed all-clear."""
+    temps = h.get("temperature_2m") or []
+    dews = h.get("dew_point_2m") or []
+    rhs = h.get("relative_humidity_2m") or []
+    viss = h.get("visibility") or []
+    winds = h.get("wind_speed_10m") or []
+    times = h.get("time") or []
+    rows = []
+    for j in range(i, min(len(times), i + 4)):
+        temp = temps[j] if j < len(temps) else None
+        dew = dews[j] if j < len(dews) else None
+        if temp is None or dew is None:
+            continue
+        rows.append({
+            "time": times[j][11:16], "temp": temp, "spread": temp - dew,
+            "rh": rhs[j] if j < len(rhs) else None,
+            "vis_km": (viss[j] / 1000 if j < len(viss)
+                       and viss[j] is not None else None),
+            "wind": winds[j] if j < len(winds) else None})
+    if not rows:
+        return {"level": "unknown", "fog_level": "unknown",
+                "frost_level": "unknown",
+                "headline": "Fog/frost check unavailable right now.",
+                "detail": ("The forecast carried no dew-point data, so "
+                           "no fog or frost call could be made — check "
+                           "for mist and icy patches yourself after dark."),
+                "actions": [], "worst_time": None,
+                "min_spread_c": None, "min_temp_c": None,
+                "max_rh_pct": None, "min_visibility_km": None,
+                "method": "temperature/dew-point spread + humidity + "
+                          "visibility + wind, sunset hour to +3 h"}
+    worst = min(rows, key=lambda r: r["spread"])
+    min_spread = round(worst["spread"], 1)
+    min_temp = round(min(r["temp"] for r in rows), 1)
+    rh_vals = [r["rh"] for r in rows if r["rh"] is not None]
+    max_rh = round(max(rh_vals)) if rh_vals else None
+    vis_vals = [r["vis_km"] for r in rows if r["vis_km"] is not None]
+    min_vis = round(min(vis_vals), 1) if vis_vals else None
+    calm = all((r["wind"] or 0) < 15 for r in rows)
+    if (min_vis is not None and min_vis < 1) or \
+            (min_spread <= 1.0 and (max_rh or 0) >= 95 and calm):
+        fog = "high"
+    elif min_spread <= 2.0 and (max_rh or 0) >= 90:
+        fog = "medium"
+    elif min_spread <= 3.0 and (max_rh or 0) >= 85:
+        fog = "low"
+    else:
+        fog = "none"
+    if min_temp <= 0 and min_spread <= 3.0:
+        frost = "high"
+    elif min_temp <= 2 and min_spread <= 1.5:
+        frost = "medium"
+    elif min_temp <= 3 and min_spread <= 2.5:
+        frost = "low"
+    else:
+        frost = "none"
+    rank = {"none": 0, "low": 1, "medium": 2, "high": 3}
+    level = max((fog, frost), key=lambda x: rank[x])
+    facts = (f"temperature/dew-point spread closes to {min_spread}°C "
+             f"around {worst['time']}"
+             + (f", humidity up to {max_rh}%" if max_rh is not None else "")
+             + (f", visibility down to {min_vis} km"
+                if min_vis is not None else "")
+             + f", coldest {min_temp}°C in the window")
+    actions = []
+    if fog in ("high", "medium"):
+        actions.append({"icon": "🌫️", "text": (
+            "Fog likely on the way home: lights + reflective gear, "
+            "slow down, and expect drivers to see you late.")})
+    if frost in ("high", "medium"):
+        actions.append({"icon": "🧊", "text": (
+            "Frost/ice risk: bridges, shaded corners and painted lines "
+            "freeze first — brake early, corner upright.")})
+    if level in ("high", "medium") and score >= 40:
+        actions.append({"icon": "⏱️", "text": (
+            "Budget extra minutes for the ride home; do not chase the "
+            "back-by time through fog or on icy patches.")})
+    if level == "high":
+        headline = ("🌫️ Fog/frost warning for after dark — the clear "
+                    "sunset sky is the setup, not the all-clear.")
+    elif level == "medium":
+        headline = ("🌫️ Fog or frost is possible after dark — plan the "
+                    "ride home for it.")
+    elif level == "low":
+        headline = "Slight fog/frost risk after dark, nothing that changes the plan."
+    else:
+        headline = "No fog or frost setup after dark tonight."
+    if score < 40 and level in ("high", "medium"):
+        detail = (f"No ride tonight, but note it for the morning: {facts}.")
+    else:
+        detail = f"Why: {facts}."
+    return {"level": level, "fog_level": fog, "frost_level": frost,
+            "headline": headline, "detail": detail, "actions": actions,
+            "worst_time": worst["time"], "min_spread_c": min_spread,
+            "min_temp_c": min_temp, "max_rh_pct": max_rh,
+            "min_visibility_km": min_vis,
+            "method": ("temperature/dew-point spread + humidity + "
+                       "visibility + wind, sunset hour to +3 h; a spread "
+                       "near 1°C in saturated calm air forms fog, "
+                       "freezing air with moisture deposits frost")}
+
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -1288,6 +1401,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     _moon = moon_tonight(sunset_dt, lat, low, mid, vis, twilight)
     _ride_home = ride_home(h, i, sunset_dt, best_end, spot, score,
                            twilight, _rw, _moon)
+    _fog_frost = fog_frost_watch(h, i, sunset_dt, score)
     if _ride_home["applicable"]:
         plan.append({"time": _ride_home["back_by"], "icon": "🏡",
                      "text": (f"Back home — {_ride_home['ride_minutes']} min "
@@ -1334,7 +1448,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
-        "ride_wind": _rw, "ride_home": _ride_home,
+        "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -1368,6 +1482,9 @@ def advice(t):
         out.append("Dress warm, feels like %d°C." % t["feels_like_c"] if t["feels_like_c"] < 8
                    else "Feels like %d°C — a light layer is enough." % t["feels_like_c"]
                    if t["feels_like_c"] < 20 else "Feels like %d°C — bring water." % t["feels_like_c"])
+    ff = t.get("fog_frost") or {}
+    if ff.get("level") in ("high", "medium"):
+        out.append(ff["headline"] + " " + ff["detail"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -1467,6 +1584,13 @@ def kit_list(t):
     if t["visibility_km"] < 5:
         add("🦺", "Reflective vest",
             f"visibility only {t['visibility_km']} km for the ride home", True)
+    ff = t.get("fog_frost") or {}
+    if ff.get("fog_level") in ("high", "medium") and t["visibility_km"] >= 5:
+        add("🦺", "Reflective vest",
+            "fog may form on the ride home even if sunset is clear", True)
+    if ff.get("frost_level") in ("high", "medium"):
+        add("🧤", "Warm gloves",
+            "frost risk after dark — cold hands brake late", True)
     if t["score"] >= 75:
         add("📷", "Mini tripod",
             "a strong sky deserves a steady timelapse")
@@ -2209,8 +2333,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul{margin:8px 0 0;padding-left:20px}
 .contingency{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:rgba(0,0,0,.18);border:1px solid rgba(255,255,255,.35)}
 .branch{display:flex;gap:10px;margin-top:10px}
 .branch .tag{flex:0 0 auto;font-weight:800;background:rgba(255,209,102,.22);border:1px solid rgba(255,209,102,.55);border-radius:99px;padding:2px 11px;height:fit-content;white-space:nowrap}
@@ -2407,6 +2531,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="budget" id="budget"></div>
 <div class="contingency" id="contingency" aria-live="polite"></div>
 <div class="ridehome" id="ridehome" aria-live="polite"></div>
+<div class="fogfrost" id="fogfrost" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -2642,7 +2767,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -2666,6 +2791,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div style="margin-top:4px">${rh.headline}</div>`+
   (rh.checks&&rh.checks.length?`<ul>`+rh.checks.map(c=>`<li>${c.icon} ${c.text}</li>`).join('')+`</ul>`:'')+
   (rh.note?`<div class="muted" style="margin-top:6px">${rh.note}</div>`:''):'';
+ const ff=T.fog_frost;
+ $('fogfrost').innerHTML=ff?`<b>🌫️ Fog &amp; frost watch — the clear-sky trap after dark</b>`+
+  `<div style="margin-top:4px">${ff.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${ff.detail}</div>`+
+  (ff.actions&&ff.actions.length?`<ul>`+ff.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${ff.method}.</div>`:'';
  renderReminder();
  renderRating();
  $('phrase').textContent=T.phrase.en;
@@ -2931,6 +3062,7 @@ async function copyPlan(btn){
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
   ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
+  ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
