@@ -168,6 +168,49 @@ def twilight_times(d, lat, sunset_dt):
             "note": ("Computed from solar geometry for this latitude and date; "
                      "a missing phase means the sun never sinks that far tonight.")}
 
+def moon_tonight(sunset_dt, lat, low, mid, visibility_km, twilight):
+    """Tonight's moon from the synodic cycle alone — no extra API call.
+
+    Age is counted from the known new moon of 2000-01-06 18:14 UTC;
+    illumination follows (1-cos)/2 over the 29.53-day cycle. Combined
+    with the forecast cloud and whether true night (astronomical dusk)
+    arrives, the agent says whether staying out after the afterglow is
+    for moonlight, for stars, or for neither. Phase emoji mirror for
+    the southern hemisphere, where the lit limb appears on the other side."""
+    synodic = 29.53058867
+    known_new = datetime(2000, 1, 6, 18, 14, tzinfo=timezone.utc)
+    age = ((sunset_dt.astimezone(timezone.utc) - known_new).total_seconds()
+           / 86400) % synodic
+    illum = round(100 * (1 - math.cos(2 * math.pi * age / synodic)) / 2)
+    names = ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous",
+             "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"]
+    icons = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"]
+    sector = int((age / synodic * 8) + 0.5) % 8
+    icon = icons[sector]
+    if lat < 0:  # southern hemisphere sees the mirror image
+        icon = {"🌒": "🌘", "🌓": "🌗", "🌔": "🌖",
+                "🌖": "🌔", "🌗": "🌓", "🌘": "🌒"}.get(icon, icon)
+    to_full = 0 if illum >= 98 else round((synodic / 2 - age) % synodic)
+    to_new = 0 if illum <= 2 else round((synodic - age) % synodic)
+    cloud = max(low, mid)
+    true_night = any(p["key"] == "astronomical_dusk" and p["time"]
+                     for p in twilight["phases"])
+    if cloud >= 70:
+        verdict = "cloud will likely hide the moon and stars alike"
+    elif illum >= 85:
+        verdict = "bright moonlight for the ride home — stars will wash out"
+    elif illum <= 15 and true_night and visibility_km >= 10:
+        verdict = "dark skies after true night — stay for the stars"
+    elif illum <= 15:
+        verdict = "a dark moon, but haze or lingering twilight limits stargazing"
+    else:
+        verdict = "moonlight and the brighter stars share the sky"
+    return {"phase": names[sector], "icon": icon, "illumination_pct": illum,
+            "age_days": round(age, 1),
+            "days_to_full": to_full, "days_to_new": to_new,
+            "verdict": verdict,
+            "note": "Computed from the 29.53-day lunar cycle; no extra API call."}
+
 def choose_spot(score, wind, rain, aqi_value, visibility_km):
     """The agent picks tonight's spot from the conditions, not the calendar:
     an exceptional, calm, clear evening earns the hilltop; a strong score
@@ -336,6 +379,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                    "some movement in the cloud layers around sunset"),
     }
     recheck = sunset_dt - timedelta(minutes=60)
+    twilight = twilight_times(d, lat, sunset_dt)
     if score >= 40:
         plan = [
             {"time": f"{leave:%H:%M}", "icon": "🚲",
@@ -379,7 +423,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "sunrise_iso": sunrise_dt.isoformat(),
         "leave_by": f"{leave:%H:%M}", "arrive_by": f"{arrive:%H:%M}", "plan": plan,
         "confidence": confidence, "recheck_at": f"{recheck:%H:%M}",
-        "twilight": twilight_times(d, lat, sunset_dt),
+        "twilight": twilight,
+        "moon": moon_tonight(sunset_dt, lat, low, mid, vis, twilight),
         "what_if": what_if(score, mh, low, rain, vis, low_before),
         "recheck_iso": recheck.isoformat(),
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
@@ -1159,7 +1204,14 @@ function renderTwilight(){
    `<span>${p.icon} ${p.label} <b>${p.time||'— tonight the sun never sinks that far'}</b></span>`).join('')+'</div>'+
   (tw.blue_hour_minutes!=null?
    `<div class="muted" style="margin-top:6px">🔵 Blue hour lasts about ${tw.blue_hour_minutes} min after sunset — `+
-   'the afterglow sweet spot for city lights against a deep-blue sky.</div>':'');
+   'the afterglow sweet spot for city lights against a deep-blue sky.</div>':'')+
+  (T.moon?`<div style="margin-top:8px">${T.moon.icon} <b>${T.moon.phase}</b> · `+
+   `${T.moon.illumination_pct}% lit · `+
+   (T.moon.days_to_full===0?'full tonight':T.moon.days_to_new===0?'new tonight':
+    T.moon.days_to_full<T.moon.days_to_new?
+    `full in ${T.moon.days_to_full} day${T.moon.days_to_full===1?'':'s'}`:
+    `new in ${T.moon.days_to_new} day${T.moon.days_to_new===1?'':'s'}`)+
+   `</div><div class="muted">After the afterglow: ${T.moon.verdict}.</div>`:'');
 }
 function drawSunPath(){
  if(!T||!T.sunrise_iso)return;
@@ -1208,6 +1260,7 @@ async function copyPlan(btn){
  const lines=[`🌇 Golden Hour Coach — ${T.date}: ${T.score}/100, ${T.verdict}`,
   ...(T.plan||[]).map(s=>`${s.time} ${s.icon} ${s.text}`),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
+  ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   `🏎️ Phrase: “${T.phrase.en}”`];
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
