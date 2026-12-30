@@ -461,6 +461,85 @@ def what_if(score, mh, low, rain, vis, low_before):
         headline = "No single fix rescues tonight; it would take more than one thing changing."
     return {"headline": headline, "scenarios": scenarios}
 
+def peak_glow(h, i, sunset_dt, score):
+    """The minute the colour should be strongest — not just "sunset".
+
+    Sunset is when the disc drops; the glow usually peaks minutes later,
+    when the sun lights mid/high cloud from below. Sample every 5 minutes
+    from 45 before to 40 after sunset: interpolate the hourly cloud/rain/
+    visibility layers, re-score each sample with the same formula, and
+    weight it by a solar factor whose centre moves later when there is a
+    real mid/high canvas to light and earlier when low cloud is sealing
+    the west. Honest model, labelled a prediction — but it stops people
+    leaving at sunset, five minutes before the best of it."""
+    import math
+    hour_start = sunset_dt.replace(minute=0, second=0, microsecond=0)
+    def interp(key, at, scale=1.0):
+        arr = h.get(key) or []
+        if not arr:
+            return 0
+        x = i + (at - hour_start).total_seconds() / 3600
+        lo = max(0, min(len(arr) - 1, int(math.floor(x))))
+        hi = max(0, min(len(arr) - 1, lo + 1))
+        frac = max(0.0, min(1.0, x - lo))
+        a = arr[lo] or 0
+        b = arr[hi] or 0
+        return (a + (b - a) * frac) / scale
+    low_before = h["cloud_cover_low"][max(0, i - 2)] or 0
+    mh_now = max(h["cloud_cover_mid"][i] or 0, h["cloud_cover_high"][i] or 0)
+    low_now = h["cloud_cover_low"][i] or 0
+    canvas = _score_parts(mh_now, low_now, 0, 15, low_before)["mid_high_cloud"] / 35
+    centre = -2 + 13 * canvas - 12 * low_now / 100
+    curve = []
+    for off in range(-45, 41, 5):
+        at = sunset_dt + timedelta(minutes=off)
+        low = interp("cloud_cover_low", at)
+        mh = max(interp("cloud_cover_mid", at), interp("cloud_cover_high", at))
+        rain = interp("precipitation_probability", at)
+        vis = interp("visibility", at, 1000)
+        sky = _score_total(_score_parts(mh, low, rain, vis, low_before), low, rain)
+        sigma = 20 if off < centre else 15
+        solar = math.exp(-((off - centre) ** 2) / (2 * sigma ** 2))
+        curve.append({"offset_minutes": off, "time": f"{at:%H:%M}",
+                      "intensity": round(sky * (0.35 + 0.65 * solar)),
+                      "low": round(low), "mid_high": round(mh)})
+    peak = max(curve, key=lambda c: c["intensity"])
+    thresh = 0.92 * peak["intensity"]
+    idx = curve.index(peak)
+    a = idx
+    while a > 0 and curve[a - 1]["intensity"] >= thresh:
+        a -= 1
+    b = idx
+    while b < len(curve) - 1 and curve[b + 1]["intensity"] >= thresh:
+        b += 1
+    rel = ("at sunset" if peak["offset_minutes"] == 0 else
+           f"{abs(peak['offset_minutes'])} min {'after' if peak['offset_minutes'] > 0 else 'before'} sunset")
+    if score >= 60:
+        headline = (f"Peak glow ≈ {peak['time']} ({rel}) — be framed by "
+                    f"{curve[a]['time']}, don't leave before {curve[b]['time']}.")
+    elif score >= 40:
+        headline = (f"If you go, the best of a modest sky is ≈ {peak['time']} "
+                    f"({rel}); the strong-glow window is {curve[a]['time']}–{curve[b]['time']}.")
+    else:
+        headline = (f"Even the peak (≈ {peak['time']}, {rel}) stays muted tonight — "
+                    "this curve is why I said stay home.")
+    if peak["low"] <= low_now - 10:
+        why = f"low cloud thins {low_now}%→{peak['low']}% into the peak"
+    elif peak["low"] >= 50:
+        why = f"low cloud ({peak['low']}%) caps the glow, so the peak comes early and flat"
+    elif 25 <= peak["mid_high"] <= 65:
+        why = f"a {peak['mid_high']}% mid/high canvas catches the light from below after the disc drops"
+    elif peak["mid_high"] < 25:
+        why = "little mid/high cloud to hold the colour, so it fades fast after sunset"
+    else:
+        why = f"thick mid/high cloud ({peak['mid_high']}%) spreads the colour wide"
+    return {"peak_time": peak["time"], "offset_minutes": peak["offset_minutes"],
+            "relative": rel, "intensity": peak["intensity"],
+            "window": f"{curve[a]['time']}–{curve[b]['time']}",
+            "window_start": curve[a]["time"], "window_end": curve[b]["time"],
+            "window_end_offset": curve[b]["offset_minutes"],
+            "headline": headline, "why": why, "curve": curve}
+
 def phrase_for_date(d):
     """The phrase (and its meaning quiz) assigned to a calendar date.
     Deterministic by day-of-year, so past days can be rebuilt exactly —
@@ -526,8 +605,10 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
     spot, spot_reason = choose_spot(score, wind, rain, a[0], vis)
     sunset_dt = datetime.fromisoformat(sunset).replace(tzinfo=tz)
     sunrise_dt = datetime.fromisoformat(w["daily"]["sunrise"][di]).replace(tzinfo=tz)
+    peak = peak_glow(h, i, sunset_dt, score)
     best_start = sunset_dt - timedelta(minutes=17)
-    best_end = sunset_dt + timedelta(minutes=18)
+    # The window must not close before the predicted peak-glow window does.
+    best_end = sunset_dt + timedelta(minutes=max(18, peak["window_end_offset"]))
     leave = best_start - timedelta(minutes=spot[2] + 10)
     arrive = best_start - timedelta(minutes=10)
     # Honest uncertainty: how much the cloud layers swing across the hours
@@ -624,6 +705,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
                  "reason": spot_reason},
         "spot_options": spot_options(score, wind, rain, a[0], vis, spot),
         "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
+        "peak_glow": peak,
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
@@ -667,8 +749,10 @@ def photo_tips(t):
         tips.append("Flat light tonight: skip the wide sky shot and hunt for "
                     "reflections, silhouettes and moody close-ups instead.")
     if t["fire_cloud"] == "high":
-        tips.append(f"Fire-cloud setup: don't leave at sunset ({t['sunset']}) — the "
-                    "best colour often peaks 10–15 minutes after the sun drops. "
+        pg = t.get("peak_glow") or {}
+        tips.append(f"Fire-cloud setup: don't leave at sunset ({t['sunset']}) — "
+                    f"peak glow is predicted ≈ {pg.get('peak_time', '10–15 min later')} "
+                    f"({pg.get('relative', 'after sunset')}). "
                     "Shoot a panorama or a short timelapse then.")
     if t["clouds"]["low"] >= 50:
         tips.append(f"Low cloud ({t['clouds']['low']}%) may hide the disc itself — "
@@ -1378,6 +1462,12 @@ border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,
 .verdict{font-size:26px;font-weight:700}.muted{opacity:.85}
 .big{font-size:20px;font-weight:650}
 .count{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums}
+.peakglow{margin-top:12px;text-align:left}
+.peakbars{display:flex;gap:3px;align-items:flex-end;height:64px;margin:8px 0 4px;border-bottom:1px solid rgba(255,255,255,.4)}
+.peakbars i{flex:1;min-height:3px;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd166,#ff7b54);opacity:.55;display:block}
+.peakbars i.peak{opacity:1;outline:2px solid #fff}
+.peakbars i.sunsetbar{background:#fff}
+.peakscale{display:flex;justify-content:space-between;font-size:12px}
 .nowphase{margin-top:10px;padding:10px 14px;border-radius:12px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);line-height:1.5}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .stat{background:rgba(0,0,0,.18);border-radius:16px;padding:14px}
@@ -1553,6 +1643,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 
 <div class="card"><div class="muted">Best window countdown</div>
 <div class="count" id="count">…</div><div class="muted" id="window"></div>
+<div class="peakglow" id="peakglow"></div>
 <div class="nowphase" id="nowphase" aria-live="polite">🤖 Right-now coach warming up…</div>
 <svg viewBox="0 0 320 142" style="width:100%;max-width:460px;display:block;margin:8px auto 0" role="img" aria-label="Sun path from sunrise to sunset, golden hour highlighted">
  <path d="M25 115 A135 135 0 0 1 295 115" fill="none" stroke="rgba(255,255,255,.35)" stroke-width="3" stroke-dasharray="2 6" stroke-linecap="round"/>
@@ -1723,6 +1814,17 @@ function renderBudget(){
   `<div class="budgetdetail" aria-live="polite"><b>${o.headline}</b><br>`+
   `<span class="muted">${o.mode==='window'?'No ride':`Leave ${o.leave_by} · ${o.ride_minutes} min ride to ${o.spot}`} · viewing ${o.viewing_window} (${o.viewing_minutes} min) · back by ${o.back_by} · ${o.total_minutes} min door to door</span></div>`;
 }
+function renderPeak(){
+ const box=$('peakglow'),pg=T.peak_glow;
+ if(!pg||!pg.curve){box.innerHTML='';return;}
+ const mx=Math.max(...pg.curve.map(c=>c.intensity),1);
+ box.innerHTML='<b>🔥 Peak glow minute</b> <span class="muted">— colour is strongest at a minute, not at "sunset"</span>'+
+  '<div class="peakbars" role="img" aria-label="Predicted glow intensity every 5 minutes around sunset, peaking at '+pg.peak_time+'">'+
+  pg.curve.map(c=>`<i class="${c.time===pg.peak_time?'peak':c.offset_minutes===0?'sunsetbar':''}" style="height:${Math.max(5,100*c.intensity/mx)}%" title="${c.time} · glow ${c.intensity} · low ${c.low}% · mid/high ${c.mid_high}%"></i>`).join('')+'</div>'+
+  `<div class="peakscale muted"><span>${pg.curve[0].time}</span><span>☀️ sunset ${T.sunset}</span><span>${pg.curve[pg.curve.length-1].time}</span></div>`+
+  `<div style="margin-top:6px">${pg.headline}</div>`+
+  `<div class="muted">Why: ${pg.why}. Interpolated from the hourly layers — a prediction, ± a few minutes.</div>`;
+}
 function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
@@ -1746,6 +1848,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
  if(window._heading!=null)showHeading(window._heading);
  $('window').textContent=`Best window ${T.best_window} · sunset ${T.sunset}`;
+ renderPeak();
  renderTwilight();
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
@@ -1993,8 +2096,8 @@ function renderNowPhase(now){
     ', face '+face+'. This is the light you came for.';
    title='🌇 Sunset in '+hm(mins(ss))+' · face '+face;
   }else if(now<=ge){
-   html='🔥 <b>Afterglow — don’t leave yet</b> — '+(T.fire_cloud==='high'?
-    'the best colour often peaks 10–15 min after sunset; ':'')+
+   html='🔥 <b>Afterglow — don’t leave yet</b> — '+(T.peak_glow?
+    'peak glow ≈ '+T.peak_glow.peak_time+' ('+T.peak_glow.relative+'); ':'')+
     'the window closes in '+hm(mins(ge))+'.';
    title='🔥 Afterglow · '+hm(mins(ge))+' left';
   }else{
@@ -2039,6 +2142,7 @@ async function copyPlan(btn){
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
+  ...(T.peak_glow?['🔥 '+T.peak_glow.headline]:[]),
   ...(T.spot_options?['🏁 Spot ranking: '+T.spot_options.options.map(o=>o.name+' '+o.fit).join(' · ')+'. '+T.spot_options.switch_if]:[]),
   ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
