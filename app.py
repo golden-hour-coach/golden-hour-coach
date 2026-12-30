@@ -548,6 +548,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ):
         "spot": {"name": spot[0], "name_zh": spot[1], "ride_minutes": spot[2],
                  "reason": spot_reason},
         "ride_wind": ride_wind(wind, wind_dir, wind_gust, az, spot[2]),
+        "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
 
@@ -662,6 +663,92 @@ def kit_list(t):
         add("🧽", "Lens cloth", "drops on the lens ruin the shot")
     kit.sort(key=lambda k: not k["essential"])
     return kit[:6]
+
+def time_budget_options(score, chosen_spot, sunset_dt, best_start, best_end, az):
+    """Plan around the evening you actually have, not the ideal one.
+
+    For each total time budget (door to door) the agent re-plans: the
+    full trip if it fits, a nearer spot or a shorter viewing window
+    centred on sunset if it does not, and an honest window glance when
+    no ride fits at all. A poor sky stays a window glance at every
+    budget — more time does not fix a flat sunset."""
+    compass = COMPASS8[round(az / 45) % 8]
+    options = []
+    for budget in (20, 40, 60, 90):
+        window = None
+        if score >= 40:
+            feasible = []
+            for spot in SPOTS:
+                viewing = budget - 2 * spot[2]
+                if viewing >= 15:
+                    feasible.append((spot, min(viewing, 35)))
+            pick = None
+            for spot, viewing in feasible:
+                if spot == chosen_spot and viewing >= 20:
+                    pick = (spot, viewing)
+                    break
+            if pick is None and feasible:
+                # Adapt by horizon quality first (lakeside > wetland >
+                # riverside) once a spot still leaves 25+ min of sky;
+                # otherwise take whichever feasible spot buys most time.
+                quality = [SPOTS[0], SPOTS[2], SPOTS[1], SPOTS[3]]
+                pick = next((x for spot in quality for x in feasible
+                             if x[0] == spot and x[1] >= 25), None)
+                if pick is None:
+                    pick = max(feasible, key=lambda x: (x[1], -x[0][2]))
+            if pick is not None:
+                spot, viewing = pick
+                if viewing >= 35:
+                    view_start, view_end = best_start, best_end
+                    viewing = round((best_end - best_start).total_seconds() / 60)
+                else:
+                    view_start = sunset_dt - timedelta(minutes=round(viewing * 0.4))
+                    view_end = view_start + timedelta(minutes=viewing)
+                leave = view_start - timedelta(minutes=spot[2])
+                back = view_end + timedelta(minutes=spot[2])
+                mode = ("full" if viewing >= 35 and spot == chosen_spot else
+                        "adapted" if spot != chosen_spot else "short")
+                if mode == "full":
+                    headline = (f"The full plan fits: {spot[0]}, the whole "
+                                f"best window, back by {back:%H:%M}.")
+                elif mode == "adapted":
+                    headline = (f"{chosen_spot[0]} does not fit in {budget} min, "
+                                f"so I moved you to {spot[0]} — {viewing} min of "
+                                f"sky beats a rushed ride.")
+                else:
+                    headline = (f"A short, sharp trip: {spot[0]} for the "
+                                f"{viewing} minutes around sunset itself.")
+                window = {"budget_minutes": budget, "mode": mode,
+                          "spot": spot[0], "ride_minutes": spot[2],
+                          "viewing_minutes": viewing,
+                          "leave_by": f"{leave:%H:%M}",
+                          "viewing_window": f"{view_start:%H:%M}–{view_end:%H:%M}",
+                          "back_by": f"{back:%H:%M}",
+                          "total_minutes": 2 * spot[2] + viewing,
+                          "headline": headline}
+        if window is None:
+            viewing = min(budget, 15)
+            view_start = sunset_dt - timedelta(minutes=round(viewing / 3))
+            view_end = view_start + timedelta(minutes=viewing)
+            why = ("tonight is not worth a ride at any budget" if score < 40
+                   else f"no ride fits inside {budget} minutes")
+            window = {"budget_minutes": budget, "mode": "window",
+                      "spot": "Window / doorstep", "ride_minutes": 0,
+                      "viewing_minutes": viewing,
+                      "leave_by": f"{view_start:%H:%M}",
+                      "viewing_window": f"{view_start:%H:%M}–{view_end:%H:%M}",
+                      "back_by": f"{view_end:%H:%M}",
+                      "total_minutes": viewing,
+                      "headline": (f"Window version — {why}. Face {az}° {compass} "
+                                   f"for the {viewing} minutes around sunset.")}
+        options.append(window)
+    recommended = next((o["budget_minutes"] for o in options
+                        if o["mode"] in ("full", "short")), 60)
+    return {"options": options, "recommended_budget": recommended,
+            "note": ("Door-to-door budgets: ride out + viewing + ride home. "
+                     "Shorter budgets move the spot nearer or trim the "
+                     "window to the minutes around sunset itself.")}
+
 
 PART_MAX = {"mid_high_cloud": 35, "low_cloud": 25, "clear_west": 20,
             "visibility": 15, "trend": 5}
@@ -1312,6 +1399,11 @@ text-shadow:0 1px 5px rgba(0,0,0,.75)}
 .swatch b{display:block;font-size:13px}
 .swatch:hover{transform:translateY(-2px)}
 @media(max-width:640px){.palette{flex-wrap:wrap}.swatch{min-width:29%}}
+.budget{margin:4px 0 14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
+.budgetbtns{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.budgetbtns button{background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.5);font-size:14px;padding:8px 16px}
+.budgetbtns button.on{background:#ffd166;color:#5b2140;border-color:#ffd166}
+.budgetdetail{background:rgba(0,0,0,.18);border-radius:14px;padding:12px 14px;line-height:1.55}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 </style>
@@ -1392,6 +1484,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <ol class="plan" id="plan"></ol>
 <div class="kit" id="kit"></div>
+<div class="budget" id="budget"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -1469,7 +1562,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
-let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null;
+let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null,BUDGET=null;
 const $=id=>document.getElementById(id);
 function stat(k,v){return `<div class="stat"><span class="muted">${k}</span><b>${v}</b></div>`}
 function mix(a,b,t){return 'rgb('+a.map((v,i)=>Math.round(v+(b[i]-v)*t)).join(',')+')'}
@@ -1529,6 +1622,23 @@ function toggleKit(cb){
  try{localStorage.setItem(kitKey(),JSON.stringify(p))}catch(e){}
  renderKit();
 }
+
+function selectedBudget(){
+ const tb=T&&T.time_budget; if(!tb||!tb.options||!tb.options.length)return null;
+ return tb.options.find(o=>o.budget_minutes===BUDGET)||
+  tb.options.find(o=>o.budget_minutes===tb.recommended_budget)||tb.options[0];
+}
+function renderBudget(){
+ const box=$('budget'), tb=T.time_budget;
+ if(!tb||!tb.options||!tb.options.length){box.innerHTML='';return;}
+ if(!tb.options.some(o=>o.budget_minutes===BUDGET))BUDGET=tb.recommended_budget;
+ const o=selectedBudget();
+ box.innerHTML='<b>⏱️ How much time have you got?</b> <span class="muted">— I re-plan the evening around your budget, door to door</span>'+
+  '<div class="budgetbtns" role="group" aria-label="Time budget in minutes">'+
+  tb.options.map(x=>`<button class="${x.budget_minutes===BUDGET?'on':''}" aria-pressed="${x.budget_minutes===BUDGET}" onclick="BUDGET=${x.budget_minutes};renderBudget()">${x.budget_minutes} min${x.budget_minutes===tb.recommended_budget?' ⭐':''}</button>`).join('')+'</div>'+
+  `<div class="budgetdetail" aria-live="polite"><b>${o.headline}</b><br>`+
+  `<span class="muted">${o.mode==='window'?'No ride':`Leave ${o.leave_by} · ${o.ride_minutes} min ride to ${o.spot}`} · viewing ${o.viewing_window} (${o.viewing_minutes} min) · back by ${o.back_by} · ${o.total_minutes} min door to door</span></div>`;
+}
 function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('score').innerHTML=T.score+'<small>/100</small>';
  $('arc').style.transition='stroke-dashoffset 1.2s';
@@ -1552,6 +1662,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('plan').innerHTML=(T.plan||[]).map(s=>
   `<li><time>${s.time}</time><span>${s.icon} ${s.text}</span></li>`).join('');
  renderKit();
+ renderBudget();
  $('stats').innerHTML=
   stat('☁️ Low / mid / high cloud',`${T.clouds.low}% / ${T.clouds.mid}% / ${T.clouds.high}%`)+
   stat('👀 Visibility',T.visibility_km+' km')+
@@ -1840,6 +1951,7 @@ async function copyPlan(btn){
   ...(SEL===0&&EVOLUTION?['📈 Forecast evolution: '+EVOLUTION.summary]:[]),
   ...((T.kit||[]).length?['🎒 Pack: '+T.kit.map(k=>k.item).join(', ')]:[]),
   ...(T.ride_wind?['🚲 Ride wind: '+T.ride_wind.summary]:[]),
+  ...(selectedBudget()?['⏱️ '+selectedBudget().budget_minutes+'-min budget: '+selectedBudget().headline+' Leave '+selectedBudget().leave_by+', back by '+selectedBudget().back_by+'.']:[]),
   ...(T.moon?[`${T.moon.icon} ${T.moon.phase}, ${T.moon.illumination_pct}% lit — ${T.moon.verdict}`]:[]),
   ...(T.palette?['🎨 Predicted palette: '+T.palette.stops.map(s=>s.hex).join(' ')]:[]),
   ...(DAWN?[`🌅 Dawn patrol: ${DAWN.headline}`]:[]),
