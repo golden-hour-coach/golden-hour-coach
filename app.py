@@ -2502,6 +2502,214 @@ def uv_watch(h, di, i, leave_dt, sunset_dt, score, storm_veto=False):
                        "shielding you — a forecast, not a dosimeter")}
 
 
+def thermal_watch(h, di, i, leave_dt, sunset_dt, home_dt, score,
+                  ride_minutes=30, storm_veto=False):
+    """Thermal coach: heat stress on the ride out, wind chill coming home.
+
+    Feels-like is one number at sunset; the body lives through the whole
+    trip. On a humid summer evening the leave-by minute can sit at a
+    shade-WBGT where hard cycling needs a litre of water and electrolytes,
+    even though golden hour itself feels gentle; on a winter night the
+    ride home adds your own speed to the wind and exposed skin gets a
+    frostbite clock. The agent interpolates temperature, humidity and
+    wind to the actual leave / sunset / head-home minutes, estimates
+    wet-bulb (Stull 2011) and shade-WBGT (0.7 wet-bulb + 0.3 air — sun
+    on skin adds more, and the page says so), the Rothfusz heat index
+    when hot and Environment Canada wind chill when cold, then sizes
+    the bottle for the whole door-to-door exposure. Missing temperature
+    or humidity reports 'unknown', never an assumed comfortable ride;
+    the thunderstorm veto still wins."""
+    temps = h.get("temperature_2m") or []
+    rhs = h.get("relative_humidity_2m") or []
+    winds = h.get("wind_speed_10m") or []
+    feels = h.get("apparent_temperature") or []
+    times = h.get("time") or []
+    midnight = leave_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def interp(series, dt):
+        if not series:
+            return None
+        base = di * 24 + (dt - midnight).total_seconds() / 3600
+        j = int(math.floor(base))
+        a = series[j] if 0 <= j < len(series) else None
+        b = series[j + 1] if 0 <= j + 1 < len(series) else None
+        if a is None:
+            return None
+        if b is None:
+            return a
+        return a + (b - a) * (base - j)
+
+    def wet_bulb(t, rh):
+        rh = max(1.0, min(100.0, rh))
+        return (t * math.atan(0.151977 * math.sqrt(rh + 8.313659))
+                + math.atan(t + rh) - math.atan(rh - 1.676331)
+                + 0.00391838 * rh ** 1.5 * math.atan(0.023101 * rh)
+                - 4.686035)
+
+    def heat_index(t, rh):
+        # Rothfusz regression (computed in °F, returned in °C).
+        f, r = t * 9 / 5 + 32, max(0.0, min(100.0, rh))
+        hi = (-42.379 + 2.04901523 * f + 10.14333127 * r
+              - 0.22475541 * f * r - 0.00683783 * f * f
+              - 0.05481717 * r * r + 0.00122874 * f * f * r
+              + 0.00085282 * f * r * r - 0.00000199 * f * f * r * r)
+        return (hi - 32) * 5 / 9
+
+    def wind_chill(t, v_kmh):
+        v = max(0.0, v_kmh) ** 0.16
+        return 13.12 + 0.6215 * t - 11.37 * v + 0.3965 * t * v
+
+    def snapshot(dt):
+        t, rh = interp(temps, dt), interp(rhs, dt)
+        if t is None or rh is None:
+            return None
+        wind = interp(winds, dt) or 0
+        wb = wet_bulb(t, rh)
+        return {"time": f"{dt:%H:%M}", "temp_c": round(t, 1),
+                "rh_pct": round(rh), "wind_kmh": round(wind),
+                "feels_c": (round(interp(feels, dt), 1)
+                            if interp(feels, dt) is not None else None),
+                "wet_bulb_c": round(wb, 1),
+                "wbgt_shade_c": round(0.7 * wb + 0.3 * t, 1),
+                "heat_index_c": (round(heat_index(t, rh), 1)
+                                 if t >= 27 else None),
+                # Your own riding speed is wind on skin: add a modest
+                # 15 km/h to the forecast wind for the moving legs.
+                "wind_chill_c": (round(wind_chill(t, wind + 15), 1)
+                                 if t <= 10 else None)}
+
+    leave_s, sunset_s, home_s = (snapshot(leave_dt), snapshot(sunset_dt),
+                                 snapshot(home_dt))
+    if leave_s is None or sunset_s is None:
+        return {"level": "unknown", "kind": "unknown",
+                "headline": "🌡️ Thermal load unavailable right now.",
+                "detail": ("The forecast carried no temperature/humidity, "
+                           "so I cannot call the ride thermally safe."),
+                "actions": [], "leave": None, "sunset": None,
+                "home": None, "water_ml": None, "points": [],
+                "method": "hourly temperature + humidity from the same forecast"}
+    home_s = home_s or sunset_s
+    wbgt = max(leave_s["wbgt_shade_c"], sunset_s["wbgt_shade_c"])
+    hi = max([x["heat_index_c"] for x in (leave_s, sunset_s)
+              if x["heat_index_c"] is not None], default=None)
+    wc = min([x["wind_chill_c"] for x in (sunset_s, home_s)
+              if x["wind_chill_c"] is not None], default=None)
+    if wbgt >= 28 or (hi is not None and hi >= 38):
+        level, kind = "high", "heat"
+    elif wbgt >= 25 or (hi is not None and hi >= 32):
+        level, kind = "moderate", "heat"
+    elif wc is not None and wc <= -28:
+        level, kind = "high", "cold"
+    elif wc is not None and wc <= -10:
+        level, kind = "moderate", "cold"
+    else:
+        level, kind = "low", "comfortable"
+    # Door-to-door exposure: ride out + waiting/viewing + ride home.
+    exposure_min = 2 * ride_minutes + 45
+    # Sweat while cycling moderately, rising steeply with WBGT; size the
+    # bottle to the trip, rounded up to a real bottle step.
+    sweat_l_h = min(1.0, 0.4 + max(0.0, wbgt - 20) * 0.07)
+    # Sweating is mostly the moving legs; the wait at the spot is gentler.
+    sweat_min = 2 * ride_minutes + 20
+    water_ml = int(math.ceil(sweat_l_h * sweat_min / 60 * 1000 / 250) * 250)
+    frostbite = None
+    if wc is not None:
+        frostbite = ("under 5 min" if wc <= -48 else "5–10 min"
+                     if wc <= -40 else "10–30 min" if wc <= -28
+                     else "over 30 min" if wc <= -18 else None)
+    facts = (f"leave {leave_s['time']}: {leave_s['temp_c']}°C, "
+             f"{leave_s['rh_pct']}% humidity, shade-WBGT "
+             f"{leave_s['wbgt_shade_c']}°C"
+             + (f", heat index {leave_s['heat_index_c']}°C"
+                if leave_s["heat_index_c"] is not None else "")
+             + f"; sunset {sunset_s['temp_c']}°C; head home "
+             f"{home_s['time']}: {home_s['temp_c']}°C"
+             + (f", wind chill on the moving bike {home_s['wind_chill_c']}°C"
+                if home_s["wind_chill_c"] is not None else "")
+             + ". Sun on skin adds to shade-WBGT.")
+    actions = []
+    if storm_veto:
+        headline = ("🌡️ Heat and cold are not tonight's problem — the "
+                    "storm veto is; stay in.")
+    elif score < 40:
+        headline = (f"🌡️ No ride tonight; for anyone out earlier, "
+                    f"shade-WBGT peaks around {wbgt}°C near sunset"
+                    + (f" and wind chill reaches {wc}°C after dark."
+                       if wc is not None and wc <= -10 else "."))
+    elif kind == "heat" and level == "high":
+        headline = (f"🌡️ Heat stress high on the ride out: shade-WBGT "
+                    f"{wbgt}°C"
+                    + (f", heat index {hi}°C" if hi is not None else "")
+                    + f" — carry ≈{water_ml} ml and ease the pace; "
+                    "golden hour cools, the ride there does not.")
+    elif kind == "heat":
+        headline = (f"🌡️ Warm work getting there: shade-WBGT {wbgt}°C "
+                    f"at leave-by — ≈{water_ml} ml covers the whole "
+                    "door-to-door trip.")
+    elif kind == "cold" and level == "high":
+        headline = (f"🥶 Wind chill {wc}°C on the ride home — exposed "
+                    f"skin risks frostbite in {frostbite}; cover "
+                    "everything, no bare fingers on the brakes.")
+    elif kind == "cold":
+        headline = (f"🥶 Wind chill {wc}°C once you are moving after "
+                    "dark — the standing-still sunset feels warmer "
+                    "than the ride home will.")
+    else:
+        headline = (f"🌡️ Thermally comfortable tonight: shade-WBGT "
+                    f"{wbgt}°C at leave-by"
+                    + (f", wind chill {wc}°C coming home" if wc is not None
+                       else "")
+                    + " — dress for standing still, not for the ride.")
+    if score >= 40 and not storm_veto:
+        if kind == "heat" and level in ("high", "moderate"):
+            actions.append({"icon": "💧", "text": (
+                f"Drink before you leave and carry ≈{water_ml} ml for "
+                f"the ≈{exposure_min} min door to door"
+                + ("; add electrolytes — over an hour of sweating "
+                   "costs salt, not just water." if exposure_min >= 75
+                   else "."))})
+            actions.append({"icon": "🧊", "text": (
+                "Freeze half the bottle tonight: it thaws on the ride "
+                "out and is still cold while you wait at the spot.")})
+            if level == "high":
+                actions.append({"icon": "🐢", "text": (
+                    "Ride out easy and arrive a few minutes later rather "
+                    "than hard and early — heat illness builds on the "
+                    "climb, not at the viewpoint. Dizziness or nausea "
+                    "means stop in shade, not push on.")})
+        elif kind == "cold" and level in ("high", "moderate"):
+            actions.append({"icon": "🧤", "text": (
+                "Mittens over gloves and a windproof outer layer: your "
+                "own 15 km/h is part of the wind chill, and cold "
+                "fingers brake late.")})
+            actions.append({"icon": "🧣", "text": (
+                "Cover ears, neck and cheeks for the ride home"
+                + (f" — frostbite clock on bare skin is {frostbite}."
+                   if frostbite else ".")
+                + " Add the layer before you leave the spot, not when "
+                "you are already cold.")})
+    points = [{"time": times[j][11:16],
+               "feels_c": round(feels[j], 1),
+               "is_leave_hour": j == di * 24 + leave_dt.hour}
+              for j in range(max(di * 24, i - 6),
+                             min(di * 24 + 24, i + 3))
+              if j < len(times) and j < len(feels)
+              and feels[j] is not None]
+    return {"level": level, "kind": kind, "headline": headline,
+            "detail": f"Why: {facts}", "actions": actions,
+            "leave": leave_s, "sunset": sunset_s, "home": home_s,
+            "wbgt_shade_c": wbgt, "heat_index_c": hi,
+            "wind_chill_c": wc, "frostbite": frostbite,
+            "water_ml": water_ml if kind == "heat" else None,
+            "exposure_minutes": exposure_min, "points": points,
+            "method": ("temperature/humidity/wind interpolated to the "
+                       "leave, sunset and head-home minutes; wet-bulb "
+                       "(Stull), shade-WBGT 0.7·wet-bulb + 0.3·air, "
+                       "Rothfusz heat index, Environment Canada wind "
+                       "chill including riding speed — estimates, "
+                       "not a medical device")}
+
+
 def optical_watch(sunset_dt, az, low, mid, high, visibility_km, score,
                   twilight=None, storm_veto=False):
     """The other sky: optical phenomena the sunset score never sees.
@@ -3459,6 +3667,9 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _baro = barometer_watch(h, i, score, storm_veto=storm["veto"])
     _uv = uv_watch(h, di, i, leave, sunset_dt, score,
                    storm_veto=storm["veto"])
+    _thermal = thermal_watch(h, di, i, leave, sunset_dt, best_end,
+                             score, ride_minutes=spot[2],
+                             storm_veto=storm["veto"])
     _optical = optical_watch(sunset_dt, az, low, mid, high, vis, score,
                              twilight=twilight, storm_veto=storm["veto"])
     _disc = sun_disc_watch(d, lat, sunset_dt, az, low, mid, high, vis,
@@ -3557,7 +3768,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "ride_wind": _rw, "ride_home": _ride_home, "fog_frost": _fog_frost,
         "glare": _glare, "ground": _ground, "meteor": _meteor,
         "aurora": _aurora, "snow": _snow, "barometer": _baro,
-        "uv": _uv,
+        "uv": _uv, "thermal": _thermal,
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark,
         "peak_glow": peak, "rainbow": rainbow,
@@ -3725,6 +3936,16 @@ def advice(t):
     gl = t.get("glare") or {}
     if gl.get("level") in ("high", "medium"):
         out.append("🕶️ " + gl["headline"])
+    th = t.get("thermal") or {}
+    if th.get("kind") == "heat" and th.get("level") in ("high", "moderate"):
+        add("🧂", f"Electrolytes + ≈{th.get('water_ml')} ml water",
+            f"shade-WBGT {th.get('wbgt_shade_c')}°C on the ride out; "
+            "salt as well as water for the whole trip",
+            th.get("level") == "high")
+    if th.get("kind") == "cold" and th.get("level") in ("high", "moderate"):
+        add("🧣", "Mittens + neck/ear cover",
+            f"wind chill {th.get('wind_chill_c')}°C on the moving bike "
+            "coming home", th.get("level") == "high")
     gr = t.get("ground") or {}
     if gr.get("state") in ("puddles", "wet") and t["score"] >= 40:
         out.append(gr["headline"])
@@ -4482,6 +4703,9 @@ def calendar_feed(result):
                 + ([f"UV: {d['uv']['headline']}"]
                    if (d.get("uv") or {}).get("level")
                    in ("high", "moderate") else [])
+                + ([f"Thermal: {d['thermal']['headline']}"]
+                   if (d.get("thermal") or {}).get("level")
+                   in ("high", "moderate") else [])
                 + ([f"Optical: {d['optical']['headline']}"]
                    if (d.get("optical") or {}).get("level")
                    in ("promising", "possible") else [])
@@ -4729,8 +4953,8 @@ border-bottom:1px solid rgba(255,255,255,.4);padding:0 4px}
 .whatif li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .whatif li:last-child{border-bottom:0}.whatif .flip{color:#ffd166;font-weight:800}
 .trigger{margin-top:14px;background:rgba(255,209,102,.14);border:1px solid rgba(255,209,102,.45);border-radius:14px;padding:12px 14px}
-.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
-.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
+.ridehome,.fogfrost,.glare,.ground,.meteor,.snow,.barometer,.uv,.thermal,.optical,.sundisc,.planets,.darksky{margin:12px 0;border-radius:16px;padding:13px 15px;line-height:1.55;background:linear-gradient(180deg,rgba(20,16,60,.35),rgba(0,0,0,.18));border:1px solid rgba(160,170,255,.45)}
+.ridehome ul,.fogfrost ul,.glare ul,.ground ul,.meteor ul,.snow ul,.barometer ul,.uv ul,.thermal ul,.optical ul,.sundisc ul,.planets ul,.darksky ul{margin:8px 0 0;padding-left:20px}
 .barospark{display:flex;align-items:flex-end;gap:6px;height:44px;margin:10px 0 2px}
 .barospark i{flex:1;border-radius:4px 4px 0 0;background:linear-gradient(180deg,#ffd98a,#f08a4b);min-height:4px}
 .barospark i.now{background:linear-gradient(180deg,#fff3c4,#ff6b9d);outline:1px solid rgba(255,255,255,.7)}
@@ -4947,6 +5171,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="snow" id="snow" aria-live="polite"></div>
 <div class="barometer" id="barometer" aria-live="polite"></div>
 <div class="uv" id="uv" aria-live="polite"></div>
+<div class="thermal" id="thermal" aria-live="polite"></div>
 <div class="optical" id="optical" aria-live="polite"></div>
 <div class="sundisc" id="sundisc" aria-live="polite"></div>
 <div class="planets" id="planets" aria-live="polite"></div>
@@ -5203,7 +5428,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -5278,6 +5503,16 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${uv.detail}</div>`+
   (uv.actions&&uv.actions.length?`<ul>`+uv.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${uv.method}.</div>`:'';
+ const th=T.thermal;
+ $('thermal').innerHTML=th?`<b>🌡️ Thermal coach — heat out, wind chill home</b>`+
+  `<div style="margin-top:4px">${th.headline}</div>`+
+  (th.points&&th.points.length>2?(()=>{const vals=th.points.map(p=>p.feels_c);const lo=Math.min(...vals),hi=Math.max(...vals),rg=Math.max(1,hi-lo);
+    return `<div class="barospark" role="img" aria-label="Feels-like temperature around sunset, ${lo} to ${hi} degrees">`+
+    th.points.map(p=>`<i class="${p.is_leave_hour?'now':''}" style="height:${Math.round(15+85*(p.feels_c-lo)/rg)}%" title="${p.time} · feels ${p.feels_c}°C"></i>`).join('')+`</div>`+
+    `<div class="muted" style="display:flex;justify-content:space-between"><span>${th.points[0].time} · feels ${th.points[0].feels_c}°C</span><span>shade-WBGT ${th.wbgt_shade_c}°C${th.wind_chill_c!=null?' · wind chill '+th.wind_chill_c+'°C':''}</span><span>${th.points[th.points.length-1].time} · feels ${th.points[th.points.length-1].feels_c}°C</span></div>`;})():'')+
+  `<div class="muted" style="margin-top:4px">${th.detail}</div>`+
+  (th.actions&&th.actions.length?`<ul>`+th.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${th.method}.</div>`:'';
  const op=T.optical;
  $('optical').innerHTML=op?`<b>🎀 Optical watch — the other sky</b>`+
   `<div style="margin-top:4px">${op.headline}</div>`+
@@ -5591,6 +5826,7 @@ async function copyPlan(btn){
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.uv&&['high','moderate'].includes(T.uv.level)?['🧴 '+T.uv.headline+' '+T.uv.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.thermal&&['high','moderate'].includes(T.thermal.level)?['🌡️ '+T.thermal.headline+' '+T.thermal.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.optical&&['promising','possible'].includes(T.optical.level)?['🎀 '+T.optical.headline+' '+T.optical.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.sun_disc&&['promising','possible'].includes(T.sun_disc.level)?['🟢 '+T.sun_disc.headline+' Contacts: '+T.sun_disc.contacts.map(c=>c.time+' '+c.label).join(' · ')+' '+T.sun_disc.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.planets&&['promising','possible'].includes(T.planets.level)?['🪐 '+T.planets.headline+' '+T.planets.planets.map(x=>x.name+': '+x.note).join(' · ')+' '+T.planets.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
