@@ -57,6 +57,11 @@ def _get(url, timeout=20):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return json.load(r)
 
+def _get_text(url, timeout=8):
+    req = urllib.request.Request(url, headers={"User-Agent": "golden-hour-coach"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode(errors="replace")
+
 def tzinfo_for(tz_name, tz_offset=None):
     """IANA zone if available (correct DST offsets), else a fixed offset."""
     if ZoneInfo is not None and tz_name:
@@ -110,7 +115,9 @@ def _fetch_once(lat, lon, tz_name):
                   "precipitation_probability,rain,showers,temperature_2m,apparent_temperature,"
                   "dew_point_2m,relative_humidity_2m,wind_speed_10m,"
                   "wind_direction_10m,wind_gusts_10m,weather_code,snowfall,snow_depth,"
-                  "pressure_msl,uv_index,uv_index_clear_sky",
+                  "pressure_msl,uv_index,uv_index_clear_sky,"
+                  "wind_speed_850hPa,wind_direction_850hPa,"
+                  "wind_speed_500hPa,wind_direction_500hPa",
         "daily": "sunset,sunrise", "forecast_days": 7})
     w = _get(f"https://api.open-meteo.com/v1/forecast?{q}")
     aqi = {}
@@ -169,6 +176,18 @@ def _fetch_once(lat, lon, tz_name):
                 continue  # header row / NaN bins are skipped, not zeroed
         if kp:
             w["_kp"] = kp
+    except Exception:
+        pass
+    # ISS orbital elements (CelesTrak TLE, public). Optional by design —
+    # iss_watch reports 'unknown' without them, never a guessed pass.
+    # Short timeout so it can never hold up the sunset forecast.
+    try:
+        tle = [ln.strip() for ln in _get_text(
+            "https://celestrak.org/NORAD/elements/gp.php"
+            "?CATNR=25544&FORMAT=TLE").splitlines() if ln.strip()]
+        lines = [ln for ln in tle if ln[0] in "12" and len(ln) > 60]
+        if len(lines) >= 2:
+            w["_iss_tle"] = lines[:2]
     except Exception:
         pass
     return (w, aqi)
@@ -928,6 +947,233 @@ def aurora_watch(kp_rows, lat, lon, sunset_dt, twilight, moon,
     return {**base, "level": level, "kp_forecast": round(peak_kp, 2),
             "kp_peak_local": f"{peak_local:%H:%M}", "g_scale": g,
             "margin": round(margin, 1),
+            "headline": headline, "detail": f"Why: {facts}.",
+            "actions": actions}
+
+
+def iss_watch(tle_lines, lat, lon, sunset_dt, night_cloud_pct=None,
+              storm_veto=False):
+    """A man-made star: will the ISS cross tonight's dark sky, lit?
+
+    The station is only naked-eye bright when three things line up: it
+    passes high enough, it is still in sunlight up there, and you are
+    in darkness down here — which is why visible passes cluster just
+    after sunset and before dawn, exactly this coach's hours. The
+    agent propagates the current CelesTrak TLE with Kepler's equation
+    plus J2 secular drift (nodal regression, perigee precession, drag
+    from the TLE mean-motion derivative) — stdlib only, no SGP4 — and
+    scans sunset-30min to sunset+8h for passes above 10 degrees,
+    testing each against Earth's shadow (cylinder model) and the
+    observer's solar altitude. Mean elements without full SGP4 put
+    the timing within a few minutes for a fresh TLE, so the pass is
+    labelled approximate and the actions say to be out early. No TLE
+    (feed failed) reports 'unknown', never an assumed empty sky. The
+    thunderstorm veto still wins."""
+    method = ("CelesTrak ISS TLE propagated with Kepler + J2 secular "
+              "drift (no SGP4), Earth-shadow cylinder test and observer "
+              "solar altitude; timing approximate to a few minutes — "
+              "be out early")
+    base = {"method": method, "night_cloud_pct": night_cloud_pct}
+    if not tle_lines or len(tle_lines) < 2:
+        return {**base, "level": "unknown", "pass": None, "actions": [],
+                "headline": ("🛰️ ISS unknown tonight — the orbital-elements "
+                             "feed didn't answer, so I won't guess a pass."),
+                "detail": ("Why: a visible pass needs current orbital "
+                           "elements; without them any time I named "
+                           "would be fiction.")}
+    try:
+        l1, l2 = tle_lines[0], tle_lines[1]
+        epoch_year = int(l1[18:20])
+        epoch_year += 2000 if epoch_year < 57 else 1900
+        epoch = (datetime(epoch_year, 1, 1, tzinfo=timezone.utc)
+                 + timedelta(days=float(l1[20:32]) - 1))
+        ndot_half = float(l1[33:43])  # rev/day^2, half the derivative
+        incl = math.radians(float(l2[8:16]))
+        raan0 = math.radians(float(l2[17:25]))
+        ecc = float("0." + l2[26:33].strip())
+        argp0 = math.radians(float(l2[34:42]))
+        manom0 = math.radians(float(l2[43:51]))
+        mm_rev_day = float(l2[52:63])
+    except (ValueError, IndexError):
+        return {**base, "level": "unknown", "pass": None, "actions": [],
+                "headline": ("🛰️ ISS unknown tonight — the orbital "
+                             "elements didn't parse, so no pass named."),
+                "detail": "Why: unparseable TLE; a guessed pass is worse "
+                          "than none."}
+    mu, re_km, j2 = 398600.8, 6378.137, 1.08262668e-3
+    n0 = mm_rev_day * 2 * math.pi / 86400  # rad/s
+    a_km = (mu / n0 ** 2) ** (1 / 3)
+    p_km = a_km * (1 - ecc ** 2)
+    j2f = j2 * (re_km / p_km) ** 2 * n0
+    raan_dot = -1.5 * j2f * math.cos(incl)
+    argp_dot = 0.75 * j2f * (5 * math.cos(incl) ** 2 - 1)
+    manom_dot = n0 + 0.75 * j2f * math.sqrt(1 - ecc ** 2) \
+        * (3 * math.cos(incl) ** 2 - 1)
+    ndot = ndot_half * 2 * 2 * math.pi / 86400 ** 2  # rad/s^2
+
+    def sat_eci(dt_utc):
+        t = (dt_utc - epoch).total_seconds()
+        raan = raan0 + raan_dot * t
+        argp = argp0 + argp_dot * t
+        manom = manom0 + manom_dot * t + 0.5 * ndot * t * t
+        ea = manom % (2 * math.pi)
+        for _ in range(12):  # Newton on Kepler's equation (e ~ 0.001)
+            ea -= (ea - ecc * math.sin(ea) - manom % (2 * math.pi)) \
+                / (1 - ecc * math.cos(ea))
+        nu = math.atan2(math.sqrt(1 - ecc ** 2) * math.sin(ea),
+                        math.cos(ea) - ecc)
+        r = a_km * (1 - ecc * math.cos(ea))
+        u = argp + nu
+        return (r * (math.cos(raan) * math.cos(u)
+                     - math.sin(raan) * math.sin(u) * math.cos(incl)),
+                r * (math.sin(raan) * math.cos(u)
+                     + math.cos(raan) * math.sin(u) * math.cos(incl)),
+                r * math.sin(u) * math.sin(incl))
+
+    def sun_dir(dt_utc):
+        jd = dt_utc.timestamp() / 86400 + 2440587.5
+        n_days = jd - 2451545.0
+        mean_long = math.radians((280.460 + 0.9856474 * n_days) % 360)
+        anomaly = math.radians((357.528 + 0.9856003 * n_days) % 360)
+        ecl = mean_long + math.radians(1.915) * math.sin(anomaly) \
+            + math.radians(0.020) * math.sin(2 * anomaly)
+        eps = math.radians(23.439 - 0.0000004 * n_days)
+        return (math.cos(ecl), math.cos(eps) * math.sin(ecl),
+                math.sin(eps) * math.sin(ecl))
+
+    phi, lam = math.radians(lat), math.radians(lon)
+    start = sunset_dt - timedelta(minutes=30)
+    samples = []
+    for k in range(int(8.5 * 3600 / 45) + 1):
+        dt = start + timedelta(seconds=45 * k)
+        utc = dt.astimezone(timezone.utc)
+        jd = utc.timestamp() / 86400 + 2440587.5
+        gmst = math.radians((280.46061837
+                             + 360.98564736629 * (jd - 2451545.0)) % 360)
+        lst = gmst + lam
+        up = (math.cos(phi) * math.cos(lst), math.cos(phi) * math.sin(lst),
+              math.sin(phi))
+        east = (-math.sin(lst), math.cos(lst), 0.0)
+        north = (-math.sin(phi) * math.cos(lst),
+                 -math.sin(phi) * math.sin(lst), math.cos(phi))
+        sat = sat_eci(utc)
+        rel = tuple(sat[i] - 6371.0 * up[i] for i in range(3))
+        rng = math.sqrt(sum(v * v for v in rel))
+        alt = math.degrees(math.asin(
+            sum(rel[i] * up[i] for i in range(3)) / rng))
+        az = math.degrees(math.atan2(
+            sum(rel[i] * east[i] for i in range(3)),
+            sum(rel[i] * north[i] for i in range(3)))) % 360
+        sd = sun_dir(utc)
+        sun_alt = math.degrees(math.asin(
+            max(-1, min(1, sum(sd[i] * up[i] for i in range(3))))))
+        along = sum(sat[i] * sd[i] for i in range(3))
+        perp2 = sum(v * v for v in sat) - along ** 2
+        sunlit = along > 0 or perp2 > re_km ** 2
+        samples.append({"dt": dt, "alt": alt, "az": az,
+                        "sun_alt": sun_alt, "sunlit": sunlit,
+                        "range_km": rng})
+    passes, cur = [], []
+    for smp in samples:
+        if smp["alt"] >= 10:
+            cur.append(smp)
+        elif cur:
+            passes.append(cur); cur = []
+    if cur:
+        passes.append(cur)
+    def summarise(group):
+        peak = max(group, key=lambda s_: s_["alt"])
+        vis = [s_ for s_ in group
+               if s_["sunlit"] and s_["sun_alt"] <= -4]
+        return {"start": group[0]["dt"], "end": group[-1]["dt"],
+                "peak": peak, "visible": bool(vis),
+                "vis_peak": (max(vis, key=lambda s_: s_["alt"])
+                             if vis else None),
+                "vis_start": vis[0]["dt"] if vis else None,
+                "vis_end": vis[-1]["dt"] if vis else None}
+    summaries = [summarise(g) for g in passes]
+    visible = [s_ for s_ in summaries if s_["visible"]]
+    tle_age_days = round(
+        (sunset_dt.astimezone(timezone.utc) - epoch).total_seconds()
+        / 86400, 1)
+    if not visible:
+        nxt = summaries[0] if summaries else None
+        why = ("no pass above 10° in the evening window"
+               if not nxt else
+               f"the {nxt['peak']['dt']:%H:%M} pass peaks at "
+               f"{nxt['peak']['alt']:.0f}° but "
+               + ("the station is in Earth's shadow"
+                  if not nxt["peak"]["sunlit"] else
+                  "your sky is still too bright"))
+        return {**base, "level": "none", "pass": None, "actions": [],
+                "tle_age_days": tle_age_days,
+                "headline": ("🛰️ No visible ISS pass this evening — "
+                             "the station crosses, but not lit over a "
+                             "dark sky here."),
+                "detail": (f"Why: scanned sunset-30min to +8h; {why}. "
+                           f"Visible passes return when the orbit's "
+                           f"geometry lines up with dusk.")}
+    # Report the highest *visible* moment: a pass can peak after the
+    # station enters Earth's shadow, and that peak nobody sees.
+    best = max(visible, key=lambda s_: s_["vis_peak"]["alt"])
+    peak = best["vis_peak"]
+    cloudy = night_cloud_pct is not None and night_cloud_pct >= 70
+    level = "promising" if peak["alt"] >= 30 and not cloudy else "possible"
+    pass_info = {
+        "visible_from": f"{best['vis_start']:%H:%M}",
+        "peak_at": f"{peak['dt']:%H:%M}",
+        "visible_until": f"{best['vis_end']:%H:%M}",
+        "max_altitude_deg": round(peak["alt"]),
+        "peak_azimuth_deg": round(peak["az"]) % 360,
+        "peak_compass": COMPASS8[round(peak["az"] / 45) % 8],
+        "range_km": round(peak["range_km"]),
+        "sun_altitude_deg": round(peak["sun_alt"], 1)}
+    cloud_note = (f" Night cloud ≈ {night_cloud_pct}% may hide it — "
+                  f"gaps decide." if cloudy else "")
+    if storm_veto:
+        headline = (f"🛰️ The ISS makes a visible pass at "
+                    f"{pass_info['peak_at']}, but the thunderstorm veto "
+                    f"wins — watch from a window if it clears.")
+    elif level == "promising":
+        headline = (f"🛰️ ISS flyover tonight: visible from "
+                    f"{pass_info['visible_from']}, peaking "
+                    f"{pass_info['max_altitude_deg']}° up facing "
+                    f"{pass_info['peak_azimuth_deg']}° "
+                    f"{pass_info['peak_compass']} at "
+                    f"{pass_info['peak_at']} — brighter than any star, "
+                    f"no telescope needed.{cloud_note}")
+    else:
+        headline = (f"🛰️ ISS pass worth a look: peaking "
+                    f"{pass_info['max_altitude_deg']}° up facing "
+                    f"{pass_info['peak_azimuth_deg']}° "
+                    f"{pass_info['peak_compass']} at "
+                    f"{pass_info['peak_at']} (visible from "
+                    f"{pass_info['visible_from']}).{cloud_note}")
+    facts = (f"peak {pass_info['max_altitude_deg']}° at "
+             f"{pass_info['peak_at']}, ≈{pass_info['range_km']} km away, "
+             f"sun {pass_info['sun_altitude_deg']}° for you but still "
+             f"lighting the station; TLE age {tle_age_days} days"
+             + (f"; night cloud ≈ {night_cloud_pct}%"
+                if night_cloud_pct is not None else ""))
+    actions = []
+    if not storm_veto:
+        actions = [
+            {"icon": "🧭", "text": (
+                f"Be outside by {pass_info['visible_from']} facing "
+                f"{pass_info['peak_azimuth_deg']}° "
+                f"{pass_info['peak_compass']} and give it a few "
+                f"minutes either side — the timing is approximate, "
+                f"the pass itself lasts only minutes.")},
+            {"icon": "✈️", "text": (
+                "It looks like a fast, steady, silent star — no "
+                "blinking (that's a plane), crossing the whole sky "
+                "in about six minutes.")},
+            {"icon": "📱", "text": (
+                "For a photo: phone night mode on a tripod or wall, "
+                "long exposure — the station draws a bright line "
+                "across the frame.")}]
+    return {**base, "level": level, "pass": pass_info,
+            "tle_age_days": tle_age_days,
             "headline": headline, "detail": f"Why: {facts}.",
             "actions": actions}
 
@@ -4103,6 +4349,267 @@ def horizon_watch(d, lat, sunset_dt, az, score, peak, storm_veto=False):
             "three_deg": three, "headline": headline,
             "detail": detail, "actions": actions, "method": method}
 
+def lens_dew_watch(h, i, score, storm_veto=False):
+    """Lens dew: the fog that forms on your glass, not on the road.
+
+    Fog/frost watch guards the ride home; this guards the photos. A
+    lens radiates heat to a clear sky and cools below air temperature,
+    so when the temperature/dew-point spread closes to ~1.5°C in
+    saturated, calm air the front element mists mid-shoot — the classic
+    ruined blue-hour frame. Below freezing the same moisture frosts
+    the glass instead. The window is the shooting window, an hour
+    before sunset to two after. Missing dew-point data reports
+    'unknown', never an assumed dry lens."""
+    temps = h.get("temperature_2m") or []
+    dews = h.get("dew_point_2m") or []
+    rhs = h.get("relative_humidity_2m") or []
+    winds = h.get("wind_speed_10m") or []
+    times = h.get("time") or []
+    rows = []
+    for j in range(max(0, i - 1), min(len(times), i + 3)):
+        temp = temps[j] if j < len(temps) else None
+        dew = dews[j] if j < len(dews) else None
+        if temp is None or dew is None:
+            continue
+        rows.append({"time": times[j][11:16], "temp": temp,
+                     "spread": temp - dew,
+                     "rh": rhs[j] if j < len(rhs) else None,
+                     "wind": winds[j] if j < len(winds) else None})
+    method = ("temperature/dew-point spread + humidity + wind, "
+              "sunset −1 h to +2 h; glass radiating to a clear sky "
+              "cools below air temperature, so a spread near 1.5°C "
+              "in saturated calm air mists the front element")
+    if not rows:
+        return {"level": "unknown", "frost_on_lens": False,
+                "headline": "Lens-dew check unavailable right now.",
+                "detail": ("The forecast carried no dew-point data, so "
+                           "no lens-dew call could be made — check the "
+                           "front element between shots yourself."),
+                "actions": [], "worst_time": None,
+                "min_spread_c": None, "max_rh_pct": None,
+                "method": method}
+    worst = min(rows, key=lambda r: r["spread"])
+    spread = worst["spread"]
+    rh = worst["rh"]
+    wind = worst["wind"]
+    frost = worst["temp"] <= 0 and spread <= 2.5
+    if spread <= 1.5 and (rh is None or rh >= 80):
+        level = "high"
+    elif spread <= 3.0 and (rh is None or rh >= 70):
+        level = "medium"
+    else:
+        level = "low"
+    if level == "high" and wind is not None and wind >= 20:
+        level = "medium"  # moving air keeps glass at air temperature
+    rh_txt = f", humidity {rh:.0f}%" if rh is not None else ""
+    if level == "high":
+        headline = (f"💧 Lens dew likely around {worst['time']}: the "
+                    f"temperature/dew-point spread closes to "
+                    f"{spread:.1f}°C{rh_txt} — expect the front "
+                    f"element to mist between shots"
+                    + (" and frost over below freezing." if frost
+                       else "."))
+    elif level == "medium":
+        headline = (f"💧 Lens dew possible around {worst['time']}: "
+                    f"spread down to {spread:.1f}°C{rh_txt} — check "
+                    f"the glass before the peak-glow frames.")
+    else:
+        headline = (f"💧 Lens should stay clear: the spread holds at "
+                    f"{spread:.1f}°C or wider through the shoot"
+                    f"{rh_txt}.")
+    detail = (f"Why: closest approach {spread:.1f}°C at "
+              f"{worst['time']} (air {worst['temp']:.0f}°C"
+              + (f", wind {wind:.0f} km/h" if wind is not None else "")
+              + "). A hood slows radiative cooling; a warm pocket "
+                "does the opposite for batteries.")
+    actions = []
+    if level in ("high", "medium"):
+        actions = [
+            {"icon": "🧢", "text": "Lens cap or hood on between shots; "
+             "point the glass slightly down while you wait."},
+            {"icon": "🧽", "text": "Microfibre cloth in a dry pocket — "
+             "never a shirt hem, and never breathe on the glass to "
+             "clean it, that is the moisture you are fighting."},
+            {"icon": "🔋", "text": "Spare battery in an inside pocket: "
+             "cold, damp evenings drain cells faster than the gauge "
+             "admits."},
+            {"icon": "🎒", "text": "Bag the camera before you step back "
+             "into warm indoor air and let it warm up sealed — "
+             "condensation forms on cold glass in warm rooms too."}]
+        if frost:
+            actions.insert(1, {"icon": "❄️", "text": "Below freezing "
+                               "the mist freezes: do not scrape the "
+                               "glass — warm it with a hand through "
+                               "the cloth, or swap to a dry lens."})
+    if storm_veto and level in ("high", "medium"):
+        headline = ("💧 Lens-dew coach stands down tonight — the "
+                    "thunderstorm veto wins; keep the glass dry "
+                    "indoors. " + headline)
+    return {"level": level, "frost_on_lens": frost,
+            "headline": headline, "detail": detail,
+            "actions": actions, "worst_time": worst["time"],
+            "min_spread_c": round(spread, 1),
+            "max_rh_pct": (round(max(r["rh"] for r in rows
+                                     if r["rh"] is not None))
+                           if any(r["rh"] is not None for r in rows)
+                           else None),
+            "method": method}
+
+def cloud_drift_watch(h, i, az, low, mid, high, score,
+                      storm_veto=False):
+    """Cloud traffic: where tonight's canvas is coming from, and how
+    fast the scene rewrites itself.
+
+    The score reads cloud cover as a still photograph, but the sky is
+    traffic. The mid/high canvas rides roughly the 500 hPa steering
+    wind (~5.5 km up) and the low lid roughly the 850 hPa wind
+    (~1.5 km), so the agent reports both layers' drift, how many
+    kilometres of canvas cross the sunset point in the half hour
+    around sunset, and — the part nobody checks — whether your
+    upstream sky is visible: if the canvas blows in from behind you,
+    the clouds overhead now are the sunset's next act and you can
+    preview them; if it blows in from beyond the sunset horizon, the
+    next act is offstage and the re-check matters more. Fast low
+    cloud means gaps sweep through and patience pays; a parked lid
+    means it does not. Steering winds are a proxy, not a promise:
+    real clouds also grow and dissolve in place, and the method line
+    says so. Missing pressure-level data reports 'unknown'."""
+    def at(name):
+        series = h.get(name) or []
+        return series[i] if i < len(series) else None
+    def layer(speed_name, dir_name, label, height):
+        speed, frm = at(speed_name), at(dir_name)
+        if speed is None or frm is None:
+            return None
+        frm = round(frm) % 360
+        move = (frm + 180) % 360
+        return {"label": label, "height": height,
+                "from_degrees": frm,
+                "from_compass": COMPASS8[round(frm / 45) % 8],
+                "move_degrees": move,
+                "move_compass": COMPASS8[round(move / 45) % 8],
+                "speed_kmh": round(speed),
+                "km_per_30min": round(speed / 2)}
+    canvas = layer("wind_speed_500hPa", "wind_direction_500hPa",
+                   "mid/high canvas", "~5.5 km (500 hPa)")
+    low_layer = layer("wind_speed_850hPa", "wind_direction_850hPa",
+                      "low cloud", "~1.5 km (850 hPa)")
+    method = ("500 hPa wind steers the mid/high canvas, 850 hPa the "
+              "low lid (Open-Meteo pressure levels, sunset hour); "
+              "clouds also grow and dissolve in place, so drift is "
+              "the traffic flow, not a timetable for any one cloud")
+    if canvas is None or low_layer is None:
+        return {"level": "unknown", "canvas": canvas,
+                "low_layer": low_layer,
+                "headline": ("🌀 Cloud traffic: no pressure-level "
+                             "wind in this forecast, so I will not "
+                             "guess where the canvas is heading."),
+                "detail": ("The cover percentages still stand; only "
+                           "the drift read is missing tonight."),
+                "actions": [], "method": method}
+    speed = canvas["speed_kmh"]
+    # 500 hPa winds live in the jet stream's neighbourhood, so the
+    # bands sit higher than surface-wind intuition: 70 km/h aloft is
+    # an ordinary day, 90+ is genuinely fast traffic.
+    pace = ("fast" if speed >= 90 else "brisk" if speed >= 55
+            else "steady" if speed >= 30 else "slow")
+    interval = {"fast": "1–2 s", "brisk": "2–3 s",
+                "steady": "3–5 s", "slow": "5–10 s"}[pace]
+    # Upstream: the direction the canvas arrives from, vs the sunset.
+    upstream = canvas["from_degrees"]
+    gap = abs((upstream - az + 180) % 360 - 180)
+    if gap >= 120:
+        upstream_kind = "visible"
+        upstream_note = (f"your upstream sky is behind/above you — "
+                         f"the canvas overhead toward "
+                         f"{upstream}° {canvas['from_compass']} now "
+                         f"is roughly what reaches the sunset point "
+                         f"next, so preview it before you commit")
+    elif gap <= 60:
+        upstream_kind = "beyond_horizon"
+        upstream_note = (f"your upstream sky is beyond the sunset "
+                         f"horizon toward {upstream}° "
+                         f"{canvas['from_compass']} — the next act "
+                         f"is offstage, so trust the re-check more "
+                         f"than the sky at arrival")
+    else:
+        upstream_kind = "side"
+        upstream_note = (f"your upstream sky is off to the side "
+                         f"toward {upstream}° "
+                         f"{canvas['from_compass']} — glance that "
+                         f"way to preview what is coming")
+    shear = abs((canvas["move_degrees"] - low_layer["move_degrees"]
+                 + 180) % 360 - 180)
+    lid_fast = low >= 50 and low_layer["speed_kmh"] >= 50
+    lid_parked = low >= 50 and low_layer["speed_kmh"] < 25
+    level = ("fast" if pace == "fast" or lid_fast
+             else "notable" if pace == "brisk" or shear >= 60
+             or lid_parked else "calm")
+    headline = (f"The canvas is {pace} traffic: mid/high cloud "
+                f"drifts toward {canvas['move_degrees']}° "
+                f"{canvas['move_compass']} at {speed} km/h — about "
+                f"{canvas['km_per_30min']} km of sky crosses the "
+                f"sunset point in the half hour around sunset, and "
+                f"{upstream_note}.")
+    if lid_fast:
+        headline += (f" The low lid ({low}%) is also moving at "
+                     f"{low_layer['speed_kmh']} km/h, so gaps sweep "
+                     f"through — if the disc is hidden on arrival, "
+                     f"wait rather than leave.")
+    elif lid_parked:
+        headline += (f" The low lid ({low}%) is barely moving "
+                     f"({low_layer['speed_kmh']} km/h) — a parked "
+                     f"lid rarely opens a gap, so do not wait on "
+                     f"one.")
+    detail = (f"Low cloud steers toward "
+              f"{low_layer['move_degrees']}° "
+              f"{low_layer['move_compass']} at "
+              f"{low_layer['speed_kmh']} km/h"
+              + (f"; the layers cross at {shear}°, so the texture "
+                 f"keeps rearranging itself." if shear >= 60
+                 else ".")
+              + f" Timelapse tonight: {interval} intervals match "
+                f"this drift — faster traffic, shorter interval.")
+    actions = [
+        {"icon": "🌀", "text": (f"Read the upstream sky toward "
+                               f"{upstream}° "
+                               f"{canvas['from_compass']} on "
+                               f"arrival — that is your preview, or "
+                               f"your blind spot.")},
+        {"icon": "⏱️", "text": (f"Timelapse at {interval} intervals; "
+                                f"at {speed} km/h the canvas "
+                                f"rewrites itself "
+                                + ("minute to minute — keep "
+                                   "shooting through peak glow."
+                                   if pace in ("fast", "brisk")
+                                   else "slowly — what you frame on "
+                                        "arrival is close to what "
+                                        "you get."))},
+    ]
+    if lid_fast:
+        actions.append({"icon": "🕳️", "text": (
+            "Fast low cloud: a hidden disc can clear in minutes — "
+            "stay framed and let the gap come to you.")})
+    elif lid_parked:
+        actions.append({"icon": "🧱", "text": (
+            "Parked low lid: shoot the colour above it or the "
+            "foreground instead of waiting for a gap that is not "
+            "coming.")})
+    if storm_veto:
+        headline = ("🌀 Cloud traffic stands down tonight — the "
+                    "thunderstorm veto wins; the drift read is here "
+                    "for the next clear evening. " + headline)
+    return {"level": level, "pace": pace, "canvas": canvas,
+            "low_layer": low_layer,
+            "upstream": {"degrees": upstream,
+                         "compass": canvas["from_compass"],
+                         "kind": upstream_kind,
+                         "note": upstream_note},
+            "shear_degrees": shear,
+            "timelapse_interval": interval,
+            "headline": headline, "detail": detail,
+            "actions": actions, "method": method}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -4299,6 +4806,23 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _decl = compass_declination(lat, lon, az)
     _horizon = horizon_watch(d, lat, sunset_dt, az, score, peak,
                              storm_veto=storm["veto"])
+    _drift = cloud_drift_watch(h, i, az, low, mid, high, score,
+                               storm_veto=storm["veto"])
+    _dew = lens_dew_watch(h, i, score, storm_veto=storm["veto"])
+    _iss = iss_watch(w.get("_iss_tle"), lat, lon, sunset_dt,
+                     night_cloud_pct=_meteor.get("night_cloud_pct"),
+                     storm_veto=storm["veto"])
+    if _iss["level"] in ("promising", "possible") \
+            and not storm["veto"] and _iss["pass"]:
+        _ip = _iss["pass"]
+        step = {"time": _ip["visible_from"], "icon": "🛰️",
+                "text": (f"ISS flyover — peaks {_ip['max_altitude_deg']}° "
+                         f"up facing {_ip['peak_azimuth_deg']}° "
+                         f"{_ip['peak_compass']} at {_ip['peak_at']}; "
+                         f"be out a few minutes early")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     if _moonrise["level"] in ("golden", "possible") and score >= 40 \
             and not storm["veto"] and _moonrise["moonrise"]:
         step = {"time": _moonrise["moonrise"], "icon": "🌕",
@@ -4375,6 +4899,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark, "moonrise": _moonrise,
         "compass_declination": _decl, "horizon": _horizon,
+        "cloud_drift": _drift, "lens_dew": _dew, "iss": _iss,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -4480,6 +5005,12 @@ def briefing(t):
             risk = (f" And after true night, face {_au['look_degrees']} "
                     f"degrees {_au['look_compass']} — aurora is "
                     f"{_au['level']} tonight.")
+        elif (t.get("iss") or {}).get("level") in ("promising", "possible"):
+            _ip = t["iss"]["pass"]
+            risk = (f" And look up at {_ip['peak_at']} — the space "
+                    f"station flies over, {_ip['max_altitude_deg']} "
+                    f"degrees up facing {_ip['peak_azimuth_deg']} "
+                    f"degrees {_ip['peak_compass']}.")
         elif (t.get("dark_sky") or {}).get("level") == "promising":
             risk = (" And it is a real dark-sky night after true "
                     "night — stay out for the stars.")
@@ -4586,6 +5117,15 @@ def advice(t):
             and not storm.get("veto"):
         out.append("🏙️ " + hz["headline"] + " Check your skyline "
                    "with the horizon slider in tonight's plan.")
+    dr = t.get("cloud_drift") or {}
+    if dr.get("level") == "fast" and t["score"] >= 40 \
+            and not storm.get("veto"):
+        out.append("🌀 " + dr["headline"])
+    dw = t.get("lens_dew") or {}
+    if dw.get("level") == "high" and t["score"] >= 40 \
+            and not storm.get("veto"):
+        out.append(dw["headline"] + " Microfibre cloth in a dry "
+                   "pocket.")
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -4711,6 +5251,25 @@ def photo_tips(t):
                        f"before the printed sunset — frame the disc "
                        f"meeting the skyline, then stay for the colour "
                        f"above it.")
+    dr = t.get("cloud_drift") or {}
+    if dr.get("level") in ("fast", "notable") and t["score"] >= 60 \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🌀 Cloud-traffic timelapse: the canvas "
+                       f"drifts at "
+                       f"{dr['canvas']['speed_kmh']} km/h toward "
+                       f"{dr['canvas']['move_degrees']}° "
+                       f"{dr['canvas']['move_compass']} — "
+                       f"{dr['timelapse_interval']} intervals, "
+                       f"start before peak glow and let the sky "
+                       f"do the moving.")
+    dw = t.get("lens_dew") or {}
+    if dw.get("level") in ("high", "medium") and t["score"] >= 60 \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"💧 Lens-dew watch: spread closes to "
+                       f"{dw['min_spread_c']}°C around "
+                       f"{dw['worst_time']} — cap on between shots, "
+                       f"wipe with microfibre before peak glow, and "
+                       f"check the front element, not just the sky.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -4779,6 +5338,11 @@ def kit_list(t):
     if ff.get("frost_level") in ("high", "medium"):
         add("🧤", "Warm gloves",
             "frost risk after dark — cold hands brake late", True)
+    dw = t.get("lens_dew") or {}
+    if dw.get("level") == "high":
+        add("🧽", "Microfibre cloth, dry pocket",
+            "lens dew likely — the front element will mist between "
+            "shots", True)
     gl = t.get("glare") or {}
     if gl.get("level") in ("high", "medium"):
         add("🕶️", "Sunglasses + clear lenses",
@@ -5363,6 +5927,12 @@ def calendar_feed(result):
                 + ([f"Horizon: {d['horizon']['headline']}"]
                    if (d.get("horizon") or {}).get("level")
                    == "coach" else [])
+                + ([f"Cloud traffic: {d['cloud_drift']['headline']}"]
+                   if (d.get("cloud_drift") or {}).get("level")
+                   == "fast" else [])
+                + ([f"Lens dew: {d['lens_dew']['headline']}"]
+                   if (d.get("lens_dew") or {}).get("level")
+                   == "high" else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -5832,8 +6402,11 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="moonrise" id="moonrise" aria-live="polite"></div>
 <div class="declination" id="declination" aria-live="polite"></div>
 <div class="horizon" id="horizon" aria-live="polite"></div>
+<div class="horizon" id="clouddrift" aria-live="polite"></div>
+<div class="horizon" id="lensdew" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
+<div class="meteor" id="iss" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -6086,7 +6659,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -6227,12 +6800,30 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:6px">How I judge it: ${hz.method}.</div>`:'';
  if(hz&&hz.rows&&hz.rows.length){let v=3;try{v=Math.min(10,Math.max(0,parseInt(localStorage.getItem('ghc-horizon-deg')||'3',10)||0));}catch(e){}
   const sl=$('horizonSlider'); if(sl){sl.value=v; horizonPick(v,true);}}
+ const dr=T.cloud_drift;
+ $('clouddrift').innerHTML=dr?`<b>🌀 Cloud traffic — where tonight's canvas is heading</b>`+
+  `<div style="margin-top:4px">${dr.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${dr.detail}</div>`+
+  (dr.actions&&dr.actions.length?`<ul>`+dr.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${dr.method}.</div>`:'';
+ const dw=T.lens_dew;
+ $('lensdew').innerHTML=dw?`<b>💧 Lens-dew coach — the fog on your glass</b>`+
+  `<div style="margin-top:4px">${dw.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${dw.detail}</div>`+
+  (dw.actions&&dw.actions.length?`<ul>`+dw.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${dw.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
   `<div class="muted" style="margin-top:4px">${au.detail}</div>`+
   (au.actions&&au.actions.length?`<ul>`+au.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${au.method}.</div>`:'';
+ const is=T.iss;
+ $('iss').innerHTML=is?`<b>🛰️ ISS watch — a man-made star after dark</b>`+
+  `<div style="margin-top:4px">${is.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${is.detail}</div>`+
+  (is.actions&&is.actions.length?`<ul>`+is.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${is.method}.</div>`:'';
  const me=T.meteor;
  $('meteor').innerHTML=me?`<b>☄️ Meteor watch — after the afterglow</b>`+
   `<div style="margin-top:4px">${me.headline}</div>`+
@@ -6563,8 +7154,10 @@ async function copyPlan(btn){
   ...(T.ride_home&&T.ride_home.applicable?['🏡 '+T.ride_home.headline+' '+T.ride_home.checks.map(c=>c.icon+' '+c.text).join(' ')]:[]),
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.lens_dew&&['high','medium'].includes(T.lens_dew.level)?[T.lens_dew.headline+' '+T.lens_dew.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.iss&&['promising','possible'].includes(T.iss.level)?['🛰️ '+T.iss.headline+' '+T.iss.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.snow&&['high','medium','low'].includes(T.snow.level)?['❄️ '+T.snow.headline+' '+T.snow.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.barometer&&['falling_fast','rising_fast','falling','rising'].includes(T.barometer.trend)?['🧭 '+T.barometer.headline+' '+T.barometer.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.uv&&['high','moderate'].includes(T.uv.level)?['🧴 '+T.uv.headline+' '+T.uv.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
