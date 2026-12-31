@@ -7165,6 +7165,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="meteor" id="iss" aria-live="polite"></div>
 <div class="planets" id="firststars" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
+<button id="shareBtn" title="Share a short invite via your device share sheet — the link never carries your coordinates" onclick="sharePlan(this)">📤 Share plan</button>
 <button title="Print a paper field sheet: call, score, compass, timeline and kit checklist on white" onclick="window.print()">🖨️ Print field sheet</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -7173,7 +7174,8 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <button id="wakeBtn" onclick="toggleWakeLock(this)">🔆 Keep screen awake</button>
 <div class="muted" id="remindStatus" aria-live="polite" style="margin-top:8px"></div>
 <div class="muted" id="wakeStatus" aria-live="polite" style="margin-top:8px"></div>
-<div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div></div>
+<div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div>
+<div class="muted" id="shareStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
 <div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
 <div class="cityrow"><span class="cityname">🌇 Tonight</span>
@@ -7975,6 +7977,31 @@ async function copyPlan(btn){
  try{await navigator.clipboard.writeText(lines.join('\n'));
   btn.textContent='✅ Copied';}catch(e){btn.textContent='Copy failed — select manually';}
  setTimeout(()=>btn.textContent='📋 Copy plan',2000);
+}
+// Native share: a short invite through the device share sheet, for
+// sending tonight's plan to a friend in one tap. The shared URL is
+// deliberately origin+path only -- never LOC -- so a visitor's rounded
+// coordinates cannot ride along to whoever receives it. Browsers
+// without the Web Share API fall back to copying the same invite, and
+// a user cancelling the sheet is respected, not second-guessed with a
+// clipboard write they did not ask for.
+async function sharePlan(btn){
+ if(!T)return;
+ const url=location.origin+location.pathname;
+ const text=`🌇 Golden Hour Coach — ${T.date}: sunset ${T.score}/100 (${T.verdict}), best ${T.best_window}, face ${T.compass_degrees}° ${T.compass}. Leave by ${T.leave_by} for ${T.spot.name}.`;
+ const data={title:'Golden Hour Coach',text,url};
+ const st=$('shareStatus');
+ const done=msg=>{btn.textContent='✅ Shared';st.textContent=msg;
+  setTimeout(()=>btn.textContent='📤 Share plan',2500);};
+ if(navigator.share&&(!navigator.canShare||navigator.canShare(data))){
+  try{await navigator.share(data);
+   done('📤 Shared — the link carries no coordinates, so your location stays yours.');return;}
+  catch(e){if(e&&e.name==='AbortError'){
+    st.textContent='Share cancelled — nothing was sent.';return;}}
+ }
+ try{await navigator.clipboard.writeText(text+' '+url);
+  done('📤 Invite copied — paste it anywhere. The link carries no coordinates.');}
+ catch(e){st.textContent='📤 Copy this invite: '+text+' '+url;}
 }
 function downloadIcs(btn){
  const utc=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
