@@ -2284,6 +2284,83 @@ def camera_coach(score, low, mid, high, vis, aqi_value, peak):
                        "low-cloud lid and haze. Starting points only — "
                        "check the histogram and bracket.")}
 
+
+def long_exposure_coach(cam, score, peak, storm_veto=False):
+    """Long-exposure & ND-filter coach: stretch tonight's light on purpose.
+
+    The camera coach freezes the evening; this one smears it. From the
+    same scene EV it works out the unfiltered shutter at f/8 ISO 100,
+    then how many stops of ND glass turn that into 1 s of silky ripples,
+    5 s of glassy water and 30 s of streaked cloud — naming the standard
+    filter (ND8/64/1000) for each, and admitting when even an ND1000 is
+    not enough and the honest move is to wait for afterglow, when the
+    scene is ~2.2 stops darker and every target gets cheaper. Phones
+    fake it with Live Photo long exposure; no filter to buy."""
+    ev = cam["ev"]
+    base = 64.0 / 2 ** ev          # f/8, ISO 100, seconds
+    glow_base = 64.0 / 2 ** (ev - 2.2)
+    def nd_for(target, start):
+        stops = math.log2(target / start)
+        if stops <= 0.25:
+            return 0, start
+        whole = int(math.ceil(stops - 0.25))
+        return whole, start * 2 ** whole
+    rows = []
+    for target, label, use in (
+            (1, "🌊 Silky ripples", "softens chop, keeps cloud shape"),
+            (5, "🪞 Glassy water", "flattens a lake into a mirror"),
+            (30, "☁️ Streaked cloud", "clouds smear along their drift")):
+        stops, got = nd_for(target, base)
+        glow_stops, _ = nd_for(target, glow_base)
+        if stops == 0:
+            recipe = f"no ND needed — already {_shutter_label(base)}"
+        elif stops > 10:
+            recipe = (f"beyond an ND1000 at peak; at afterglow "
+                      f"{peak['window_end']} it needs "
+                      f"{glow_stops} stops (ND{2 ** glow_stops})")
+        else:
+            recipe = (f"{stops}-stop ND{2 ** stops} → "
+                      f"{_shutter_label(got)}"
+                      + (f"; afterglow needs only {glow_stops} "
+                         f"stop{'s' if glow_stops != 1 else ''}"
+                         if glow_stops < stops else ""))
+        rows.append({"target_seconds": target, "label": label,
+                     "nd_stops": stops, "nd_filter": 2 ** stops,
+                     "result_seconds": round(got, 2),
+                     "afterglow_nd_stops": glow_stops,
+                     "recipe": recipe, "use": use})
+    glass = rows[1]
+    if storm_veto:
+        level = "vetoed"
+        headline = ("Thunderstorm veto — no tripod work tonight; "
+                    "lightning outranks silky water.")
+    elif score >= 60:
+        level = "promising"
+        headline = (f"Worth packing the tripod: at peak {peak['peak_time']} "
+                    f"(EV{ev:g}) f/8 ISO 100 gives {_shutter_label(base)}, "
+                    f"and {glass['recipe']} for glassy water.")
+    elif score >= 40:
+        level = "possible"
+        headline = (f"If you go, a tripod earns its weight: f/8 ISO 100 "
+                    f"gives {_shutter_label(base)} at peak, and "
+                    f"{glass['recipe']} turns water to glass.")
+    else:
+        level = "low"
+        headline = (f"Flat light still long-exposes well: f/8 ISO 100 "
+                    f"gives {_shutter_label(base)}; {glass['recipe']} "
+                    "for moody water even under a grey lid.")
+    return {"level": level, "ev": ev,
+            "base_shutter": _shutter_label(base),
+            "base_seconds": round(base, 3),
+            "headline": headline, "rows": rows,
+            "phone": ("phone: Live Photo → Long Exposure, or night mode "
+                      "braced on a wall — no ND to buy"),
+            "method": ("ND stops = log2(target / unfiltered shutter) at "
+                       "f/8 ISO 100 from the camera coach's scene EV, "
+                       "rounded up to a standard filter; afterglow is "
+                       "~2.2 stops darker. Tripod, 2 s timer, and cover "
+                       "the viewfinder past ~5 s.")}
+
 def shadow_coach(d, lat, sunset_dt, az, low, mid, high, score, peak,
                  storm_veto=False):
     """Shadow & portrait-light coach: where the light actually falls.
@@ -5485,7 +5562,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "mirror": _mirror, "first_stars": _stars,
         "iss": _iss,
         "peak_glow": peak, "rainbow": rainbow,
-        "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
+        "camera": (_cam := camera_coach(score, low, mid, high, vis, a[0], peak)),
+        "long_exposure": long_exposure_coach(_cam, score, peak, storm_veto=storm["veto"]),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
                                score, peak, storm_veto=storm["veto"]),
         "time_budget": time_budget_options(score, spot, sunset_dt, best_start, best_end, az),
@@ -6470,6 +6548,35 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "data_age_minutes": round((time.time() - cached_at) / 60) if cached_at else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
 
+def briefing_text(result):
+    """Tonight's call as plain text: one screen, no JSON to parse.
+
+    The dashboard is rich and /api/today is complete, but an agent (or a
+    lock-screen widget, or a human with curl) usually wants the decision
+    first: GO/MAYBE/SKIP, score, compass, leave-by, spot, phrase, and
+    the week's best evening if tonight is not it. Built only from the
+    assessment already computed — no extra upstream call — and it never
+    echoes coordinates, only the place label the caller supplied."""
+    t = result["today"]
+    b = t.get("briefing") or {}
+    peak = (t.get("peak_glow") or {}).get("peak_time")
+    lines = [
+        f"Golden Hour Coach — {t['date']} ({result['location']['label']})",
+        f"{b.get('decision', '')} · sunset {t['score']}/100 · {t['verdict']}",
+        f"Sunset {t['sunset']} · face {t['compass_degrees']}° {t['compass']}"
+        + (f" · peak glow {peak}" if peak else ""),
+        f"Leave by {t['leave_by']} · {t['spot']['name']} "
+        f"({t['spot']['ride_minutes']} min ride) · best {t['best_window']}",
+        f"Phrase: {t['phrase']['en']} — {t['phrase']['zh']}",
+    ]
+    best = result.get("best_day") or {}
+    if best.get("date") and best["date"] != t["date"]:
+        lines.append(f"Best this week: {best['date']} at {best['score']}/100")
+    if b.get("text"):
+        lines += ["", b["text"]]
+    lines += ["", "Full JSON: /api/today · Guide: /llms.txt"]
+    return "\n".join(lines) + "\n"
+
 def _ics_escape(s):
     return (str(s).replace("\\", "\\\\").replace(";", "\\;")
             .replace(",", "\\,").replace("\r\n", "\\n").replace("\n", "\\n"))
@@ -6841,6 +6948,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="theme-color" content="#8a2a5b">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent guide (llms.txt)">
+<link rel="alternate" type="application/atom+xml" href="/journal.xml" title="Agent journal (Atom)">
 <link rel="apple-touch-icon" href="/icon.svg">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -7248,6 +7356,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <p><button id="savebtn" onclick="save()">Score now &amp; save journal</button> <span class="muted" id="saved"></span></p></div>
 
 <p class="muted">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
+<a href="/briefing.txt">plain-text briefing</a> · <a href="/llms.txt">agent guide</a> ·
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
 <script>
@@ -7429,7 +7538,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${cam.headline}</div>`+
   cam.rows.map(r=>`<div class="camrow"><span>${r.shot} <span class="muted">${r.time}</span></span>`+
    `<span><span class="set">${r.settings.text}</span> <span class="muted">· phone: ${r.phone} — ${r.why}</span></span></div>`).join('')+
-  `<div class="muted" style="margin-top:6px">How I got these: ${cam.method}</div>`:'';
+  `<div class="muted" style="margin-top:6px">How I got these: ${cam.method}</div>`+
+  (T.long_exposure?`<div style="margin-top:10px"><b>🎞️ Long exposure &amp; ND — stretch the light</b></div>`+
+   `<div class="muted" style="margin-top:4px">${T.long_exposure.headline}</div>`+
+   T.long_exposure.rows.map(r=>`<div class="camrow"><span>${r.label} <span class="muted">${r.target_seconds}s</span></span>`+
+    `<span><span class="set">${r.recipe}</span> <span class="muted">· ${r.use}</span></span></div>`).join('')+
+   `<div class="muted" style="margin-top:6px">${T.long_exposure.phone}. How I got these: ${T.long_exposure.method}</div>`:''):'';
  const sh=T.shadow;
  $('shadow').innerHTML=sh?`<b>👤 Shadow &amp; portrait light — where to stand</b>`+
   `<div class="muted" style="margin-top:4px">${sh.headline}</div>`+
@@ -7963,6 +8077,7 @@ async function copyPlan(btn){
   ...(T.camera?['📷 '+T.camera.headline+' Sky: '+T.camera.rows[0].settings.text+
     ' · Silhouette: '+T.camera.rows[1].settings.text+
     ' · Afterglow '+T.camera.rows[3].time+': '+T.camera.rows[3].settings.text]:[]),
+  ...(T.long_exposure?['🎞️ '+T.long_exposure.headline+' Recipes: '+T.long_exposure.rows.map(r=>r.target_seconds+'s '+r.recipe).join(' · ')]:[]),
   ...(T.shadow?['👤 '+T.shadow.headline+' Setups: '+T.shadow.setups.map(s=>s.name+' facing '+s.camera_degrees+'° '+s.camera_compass).join(' · ')]:[]),
   ...(T.rainbow&&T.rainbow.chance_pct>=10?[`🌈 Rainbow watch ${T.rainbow.check_window}: ${T.rainbow.chance_pct}% chance facing ${T.rainbow.look_degrees}° ${T.rainbow.look_compass} — ${T.rainbow.headline}`]:[]),
   ...(T.decision_trigger?['⏰ Recheck trigger: '+T.decision_trigger.headline]:[]),
@@ -8334,7 +8449,7 @@ self.addEventListener('activate',e=>{e.waitUntil(
 self.addEventListener('fetch',e=>{
   const url=new URL(e.request.url);
   if(e.request.method!=='GET'||url.origin!==location.origin)return;
-  if(url.pathname.startsWith('/api/')||url.pathname==='/share.svg'||url.pathname==='/feed.ics')return; // always live
+  if(url.pathname.startsWith('/api/')||url.pathname==='/share.svg'||url.pathname==='/feed.ics'||url.pathname==='/briefing.txt')return; // always live
   if(e.request.mode==='navigate'){ // network first, cached shell when offline
     e.respondWith(fetch(e.request).then(r=>{
       const copy=r.clone();caches.open(CACHE).then(c=>c.put('/',copy));return r;
@@ -8367,6 +8482,11 @@ LLMS_TXT = """# Golden Hour Coach
   assessment for any place. Coordinates are used for that one forecast
   only: never stored, never journalled. Round them to ~1 km first.
 - GET /api/history - the agent's own journal and memory (home only).
+- GET /journal.xml - the same journal as a subscribable Atom feed:
+  one entry per evening the agent scored (home place only, no
+  coordinates), newest first, stable per-date entry ids.
+- GET /briefing.txt - tonight's call in plain text (decision, score,
+  compass, leave-by, spot, phrase). Same visitor params as /api/today.
 - GET /feed.ics - subscribable calendar of GO golden hours only.
   Accepts the same lat/lon/tz/label params; no coordinates in the feed.
 - GET /share.svg?day=0..6 - 1200x630 share card for a forecast day.
@@ -8400,6 +8520,11 @@ AGENT_JSON = {
                     "label": "display name"}},
         {"path": "/api/history", "method": "GET",
          "description": "Agent journal and memory (home place only)"},
+        {"path": "/journal.xml", "method": "GET",
+         "description": "Atom feed of the agent journal, one entry "
+                        "per scored evening (home place only)"},
+        {"path": "/briefing.txt", "method": "GET",
+         "description": "Tonight's call in plain text, no JSON to parse"},
         {"path": "/feed.ics", "method": "GET",
          "description": "Calendar feed of GO golden hours only"},
         {"path": "/share.svg", "method": "GET",
@@ -8455,7 +8580,8 @@ def public_origin(headers):
 
 
 def sitemap_xml(origin):
-    pages = [("/", "daily", "1.0"), ("/llms.txt", "weekly", "0.5"),
+    pages = [("/", "daily", "1.0"), ("/journal.xml", "daily", "0.6"),
+             ("/llms.txt", "weekly", "0.5"),
              ("/.well-known/agent.json", "weekly", "0.5")]
     urls = "".join(
         f"<url><loc>{origin}{path}</loc><changefreq>{freq}</changefreq>"
@@ -8464,6 +8590,84 @@ def sitemap_xml(origin):
     return ('<?xml version="1.0" encoding="UTF-8"?>'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
             + urls + "</urlset>")
+
+
+def journal_atom(origin):
+    """The agent's journal as a subscribable Atom feed.
+
+    /api/history is JSON for the dashboard; a feed is how humans and
+    other agents actually follow a daily agent — subscribe once and
+    each evening's call arrives on its own. One entry per journalled
+    date (the last save of the day wins, same as history()), newest
+    first, with a stable per-date id so a pre-sunset re-check updates
+    the entry instead of duplicating it. Home place only, and the
+    entry carries no coordinates — score, verdict, sunset minute,
+    compass direction and who saved it, nothing a visitor sent.
+    Malformed rows are skipped, never guessed at; an empty journal
+    still returns a valid feed.
+    """
+    entries = []
+    feed_updated = None
+    for r in history(30):
+        day = r.get("date")
+        if not isinstance(day, str):
+            continue
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            continue
+        score = r.get("score")
+        score_txt = (f"{round(score)}/100"
+                     if isinstance(score, (int, float)) else "unscored")
+        verdict = str(r.get("verdict") or "").strip()
+        title = f"{day} · {score_txt}" + (f" — {verdict}" if verdict else "")
+        updated = None
+        try:
+            saved = datetime.fromisoformat(str(r.get("saved_at", "")))
+            if saved.tzinfo is None:
+                saved = saved.replace(tzinfo=TZ)
+            updated = saved.isoformat(timespec="seconds")
+        except (ValueError, TypeError):
+            off = datetime.now(TZ).utcoffset() or timedelta(0)
+            sign = "+" if off >= timedelta(0) else "-"
+            mins = abs(int(off.total_seconds())) // 60
+            updated = (f"{day}T12:30:00{sign}{mins // 60:02d}:"
+                       f"{mins % 60:02d}")
+        if feed_updated is None:
+            feed_updated = updated
+        bits = []
+        if r.get("sunset"):
+            bits.append(f"Sunset {r['sunset']}")
+        if isinstance(r.get("compass_degrees"), (int, float)):
+            bits.append(f"face {round(r['compass_degrees'])}°"
+                        + (f" {r['compass']}" if r.get("compass") else ""))
+        if r.get("fire_cloud"):
+            bits.append(f"fire cloud {r['fire_cloud']}")
+        if r.get("saved_by"):
+            bits.append(f"saved by {r['saved_by']}")
+        summary = " · ".join(bits) or "Evening scored by the agent."
+        entries.append(
+            "<entry>"
+            f"<title>{xml_escape(title)}</title>"
+            f"<id>urn:golden-hour-coach:journal:{xml_escape(day)}</id>"
+            f"<updated>{xml_escape(updated)}</updated>"
+            f'<link rel="alternate" href="{xml_escape(origin)}/"/>'
+            f"<summary>{xml_escape(summary)}</summary>"
+            "</entry>")
+    if feed_updated is None:
+        feed_updated = datetime.now(TZ).isoformat(timespec="seconds")
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            "<title>Golden Hour Coach — agent journal</title>"
+            "<subtitle>One entry per evening the agent scored: sunset "
+            "score, verdict and compass direction for its home place."
+            "</subtitle>"
+            f"<id>{xml_escape(origin)}/journal.xml</id>"
+            f'<link rel="self" href="{xml_escape(origin)}/journal.xml"/>'
+            f'<link rel="alternate" href="{xml_escape(origin)}/"/>'
+            f"<updated>{xml_escape(feed_updated)}</updated>"
+            "<author><name>Golden Hour Coach</name></author>"
+            + "".join(entries) + "</feed>")
 
 
 class H(BaseHTTPRequestHandler):
@@ -8690,6 +8894,12 @@ class H(BaseHTTPRequestHandler):
                 self._send(sitemap_xml(public_origin(self.headers)),
                            "application/xml; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=86400"})
+            elif parsed.path == "/journal.xml":
+                # Subscribable Atom journal (home place only, no
+                # coordinates); short cache so a re-check shows up.
+                self._send(journal_atom(public_origin(self.headers)),
+                           "application/atom+xml; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=900"})
             elif parsed.path == "/llms.txt":
                 self._send(LLMS_TXT, "text/plain; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=3600"})
@@ -8701,6 +8911,14 @@ class H(BaseHTTPRequestHandler):
                 # the URL): never let a shared cache keep it.
                 self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)),
                            headers={"Cache-Control": "private, no-store"})
+            elif parsed.path == "/briefing.txt":
+                # Plain-text call for agents/widgets/curl. Same visitor
+                # params as /api/today, same privacy: private, no-store,
+                # and the body carries no coordinates.
+                self._send(briefing_text(assess_from_query(
+                    urllib.parse.parse_qs(parsed.query))),
+                    "text/plain; charset=utf-8",
+                    headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/feed.ics":
                 self._send(calendar_feed(
                     assess_from_query(urllib.parse.parse_qs(parsed.query))),

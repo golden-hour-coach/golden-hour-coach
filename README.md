@@ -22,13 +22,17 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml`
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/briefing.txt` (tonight's GO/MAYBE/SKIP call in plain text for agents, widgets and curl — same visitor params, no coordinates in the body) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml` · `/journal.xml` (Atom feed of the agent journal)
 
 ## Box connector
 
 Attach a Box connector in the Fly dashboard and grant it access to this Sprite (by name prefix or labels). The app auto-discovers the gateway via `sprite-env connectors find box`, or set `CONNECTOR_GATEWAY_URL`. Journal entries upload as `golden-hour-YYYY-MM-DD.json`. Without a connector, the journal falls back to local `journal.jsonl`.
 
 ## Recent improvements
+
+- Long-exposure & ND coach: the camera coach freezes the evening, this one smears it — from the same scene EV it derives the unfiltered f/8 ISO 100 shutter, then the ND stops (and standard filter: ND8/64/1000) that stretch it to 1 s silky ripples, 5 s glassy water and 30 s streaked cloud, admitting when even an ND1000 is not enough at peak and pricing the same shot at afterglow (~2.2 stops darker, every target cheaper). Phone equivalent included (Live Photo long exposure), thunderstorm veto outranks it, shown inside the camera card and in the copied plan (`long_exposure` in `/api/today`)
+
+- Agent journal feed: the journal was JSON for the dashboard only — now `/journal.xml` serves it as a subscribable Atom feed, one entry per evening the agent scored (score, verdict, sunset minute, compass direction, who saved it), newest first, with a stable per-date entry id so the pre-sunset re-check updates that evening's entry instead of duplicating it. Home place only, no coordinates anywhere in the feed, origin rebuilt from the validated Host header like the sitemap, and the page head, llms.txt, agent card and sitemap all point at it so feed readers and other agents can find it. Verified locally: feed parses as Atom with the journal's evenings, hostile Host falls back to localhost, sitemap/agent card/llms.txt list the new endpoint
 
 - Discoverability: the dashboard now carries schema.org JSON-LD (`WebApplication`, feature list, free offer — no URL or coordinates baked in, so a self-hosted copy describes itself correctly), and a new `/sitemap.xml` lists only the public pages (dashboard, `/llms.txt`, agent card) with the origin rebuilt from a validated Host header — a hostile Host falls back to `localhost` instead of reflecting markup into the XML. `robots.txt` points crawlers at the sitemap while still keeping them off `/api/`, so visitor coordinates can never be indexed; llms.txt and the agent card list the new endpoint too. Verified locally: sitemap/robots shapes, hostile-Host fallback, forwarded-proto handling, JSON-LD parses
 
@@ -130,3 +134,4 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 - Agent status line (journal entries, last saver, next 12:30 self-run)
 - Open Graph / Twitter meta + favicon for link previews
 - Hardened responses: Content-Security-Policy locked to 'self' (no framing, no external hosts), Permissions-Policy (geolocation only for the page itself), robots.txt keeping crawlers off /api/ so visitor coordinates in URLs are never indexed, and /favicon.ico served instead of 404
+- Plain-text briefing at `/briefing.txt`: decision, score, compass, leave-by, spot, phrase and the week's best evening in one screen — for other agents, lock-screen widgets and `curl`, with the same visitor-location privacy as `/api/today` (private, no-store, no coordinates echoed)
