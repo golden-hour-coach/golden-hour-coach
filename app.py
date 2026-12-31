@@ -6956,17 +6956,33 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="apple-mobile-web-app-title" content="Golden Hour">
 <link rel="icon" href="/icon.svg">
 <style>
-*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;
-background:linear-gradient(180deg,#160a2e 0%,#3b1454 34%,#8a2a5b 58%,#e0653a 80%,#f7b733 100%);background-attachment:fixed}
-.wrap{max-width:880px;margin:0 auto;padding:28px 18px 48px}
-h1{margin:0;font-size:34px;letter-spacing:.3px}.sub{opacity:.88;margin:6px 0 22px}
-.card{background:rgba(255,255,255,.13);backdrop-filter:blur(16px);border:1px solid rgba(255,255,255,.32);
-border-radius:24px;padding:22px;margin:16px 0;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;line-height:1.5;
+background:radial-gradient(900px 520px at 50% -120px,rgba(255,183,3,.28),transparent 62%),linear-gradient(180deg,#120722 0%,#2b0f3f 34%,#5c1d4b 58%,#8f3a36 82%,#b85c2e 100%);background-attachment:fixed}
+.wrap{max-width:1040px;margin:0 auto;padding:30px 22px 52px}
+h1{margin:0;font-size:clamp(34px,6vw,46px);letter-spacing:.3px;line-height:1.12;
+background:linear-gradient(92deg,#fff 4%,#ffe7ad 42%,#ffc24d 76%,#ff8a5c);-webkit-background-clip:text;
+background-clip:text;color:transparent;text-shadow:0 2px 30px rgba(255,150,60,.0)}
+h1 .sun{-webkit-text-fill-color:initial}
+.eyebrow{display:inline-flex;gap:7px;align-items:center;font-size:12.5px;font-weight:750;letter-spacing:.14em;
+text-transform:uppercase;background:rgba(0,0,0,.28);border:1px solid rgba(255,209,102,.55);color:#ffd166;
+border-radius:99px;padding:5px 13px;margin-bottom:12px}
+.eyebrow i{width:7px;height:7px;border-radius:50%;background:#7bf1a8;box-shadow:0 0 9px #7bf1a8;animation:pulse 2.2s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.sub{opacity:.94;margin:10px 0 18px;font-size:17px;max-width:820px}
+.loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
+.loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
+.loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
+@media(max-width:640px){.wrap{padding:22px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px}}
+.card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
+border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
+box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
+.card h3{margin:2px 0 14px;font-size:19px}
+.card.hero{border-color:rgba(255,209,102,.6);box-shadow:0 18px 54px rgba(60,10,40,.45),0 0 0 1px rgba(255,209,102,.25),inset 0 1px 0 rgba(255,255,255,.4)}
 .hero{display:grid;grid-template-columns:190px 1fr 150px;gap:18px;align-items:center}
 @media(max-width:640px){.hero{grid-template-columns:1fr;text-align:center}}
 .gauge{position:relative;width:180px;height:180px;margin:auto}
 .gauge svg{transform:rotate(-90deg)}
-.gauge .num{position:absolute;inset:0;display:grid;place-items:center;font-size:52px;font-weight:800}
+.gauge .num{position:absolute;inset:0;display:grid;place-items:center;font-size:52px;font-weight:800;text-shadow:0 3px 22px rgba(255,160,60,.55)}
 .gauge .num small{font-size:16px;opacity:.8}
 .verdict{font-size:26px;font-weight:700}.muted{opacity:.85}
 .big{font-size:20px;font-weight:650}
@@ -7014,10 +7030,11 @@ padding:9px 0;border-bottom:1px solid rgba(255,255,255,.12)}
 .cityrow .citymeta{text-align:right;font-variant-numeric:tabular-nums}
 @media(max-width:640px){.cityrow{grid-template-columns:84px 1fr 96px}}
 button{background:#fff;color:#7a2e5a;border:0;border-radius:99px;padding:11px 20px;font-weight:750;cursor:pointer;font-size:15px}
-button:hover{transform:translateY(-1px)}
 button:disabled{opacity:.45;cursor:default;transform:none}
 .loc{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 4px}
-.loc button{padding:8px 14px;font-size:13.5px;background:rgba(255,255,255,.18);color:#fff;
+@media(max-width:640px){.loc{flex-wrap:nowrap;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}
+.loc::-webkit-scrollbar{display:none}.loc button{flex:none}#locstatus{flex:0 0 72%}}
+.loc button{padding:8px 14px;font-size:13.5px;background:rgba(12,5,24,.42);color:#fff;
 border:1px solid rgba(255,255,255,.45)}
 .loc button.on{background:#fff;color:#7a2e5a}
 .phrase{font-size:23px;font-weight:700;line-height:1.35}
@@ -7049,7 +7066,16 @@ border-radius:14px;padding:10px 12px;cursor:pointer;line-height:1.45}
 .kititem em{font-style:normal;font-size:11.5px;font-weight:800;color:#ffd166;
 text-transform:uppercase;letter-spacing:.5px}
 .kititem.done{opacity:.55}.kititem.done b{text-decoration:line-through}
-.call{display:flex;gap:16px;align-items:center}
+.call{display:grid;grid-template-columns:172px 1fr;gap:20px;align-items:stretch;
+background:linear-gradient(135deg,rgba(255,209,102,.20),rgba(24,10,42,.66) 46%,rgba(24,10,42,.48));
+border-color:rgba(255,209,102,.55)}
+.calldecision{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center;
+background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.24);border-radius:16px;padding:16px 12px}
+.callscore{font-size:46px;line-height:1;font-weight:850;font-variant-numeric:tabular-nums;color:#ffd166;text-shadow:0 3px 22px rgba(255,160,60,.45)}
+.callscore small{font-size:17px;opacity:.82}.calldate{font-size:13px;opacity:.88}
+.callfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
+.callfact{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.20);border-radius:14px;padding:9px 11px;min-width:0}
+.callfact span{display:block;font-size:12px;opacity:.82}.callfact b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
 background:#ffd166;color:#5b2140;white-space:nowrap}
 .pill.maybe{background:rgba(255,255,255,.85)}
@@ -7060,7 +7086,7 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 .evo-point{background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.28);
 border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-nums}
 .evo-point b{color:#ffd166}.evo-arrow{opacity:.75}
-@media(max-width:640px){.call{flex-direction:column;text-align:center}}
+@media(max-width:640px){.call{grid-template-columns:112px 1fr;gap:13px;padding:16px}.calldecision{padding:12px 8px}.callscore{font-size:34px}.call .head{font-size:17px}.callfacts{grid-template-columns:1fr 1fr}.pill{font-size:18px;padding:8px 14px}}
 .sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
 border:1px solid rgba(255,255,255,.35)}
 .sky .band{position:absolute;left:-6%;right:-6%;border-radius:99px;filter:blur(7px)}
@@ -7082,7 +7108,6 @@ border:1px solid rgba(255,255,255,.35)}
 border:1px solid rgba(255,255,255,.35);font-size:12px;line-height:1.45;
 text-shadow:0 1px 5px rgba(0,0,0,.75)}
 .swatch b{display:block;font-size:13px}
-.swatch:hover{transform:translateY(-2px)}
 @media(max-width:640px){.palette{flex-wrap:wrap}.swatch{min-width:29%}}
 .colourclock{margin-top:14px}
 .ccstrip{display:flex;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,.35)}
@@ -7116,6 +7141,9 @@ border-bottom:1px solid rgba(255,255,255,.12)}
 @media(max-width:640px){.camrow{grid-template-columns:1fr}}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
+@media(hover:hover){button:hover{transform:translateY(-1px)}.swatch:hover{transform:translateY(-2px)}}
+.loc #focusbtn{border-style:dashed;color:#ffd166}
+.loc #focusbtn[aria-pressed="true"]{background:#ffd166;color:#5b2140;border-style:solid}
 :focus-visible{outline:3px solid #ffd166;outline-offset:3px;border-radius:8px}
 .day:focus-visible,.swatch:focus-visible{outline-offset:-3px}
 /* Focus view: the agent has grown twenty-plus deep-dive watches; one tap
@@ -7129,7 +7157,7 @@ body.focus #darksky,body.focus #moonrise,body.focus #declination,body.focus #hor
 body.focus #clouddrift,body.focus #lensdew,body.focus #smokehaze,body.focus #mirror,
 body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{display:none!important}
 @media (prefers-reduced-motion:reduce){
- .sun{animation:none}
+ .sun,.eyebrow i{animation:none}
  button:hover,.swatch:hover{transform:none}
  *{transition:none!important;scroll-behavior:auto!important}
 }
@@ -7141,7 +7169,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  @page{margin:12mm}
  body{background:#fff;color:#111;min-height:0}
  .wrap{max-width:none;padding:0}
- .loc,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ .loc,.loop,.eyebrow,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
  #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
  #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
  #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
@@ -7150,7 +7178,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
   border-radius:14px;padding:14px 16px;margin:10px 0;break-inside:avoid}
  .muted{color:#333;opacity:1}
  a{color:#111}
- .stat,.kititem,.budgetdetail,.contingency,.camera,.rainbow,.nowphase,.trigger{
+ .stat,.kititem,.budgetdetail,.contingency,.camera,.rainbow,.nowphase,.trigger,.calldecision,.callfact{
   background:#f2f2f2;border-color:#bbb}
  .bar{background:#ddd}
  .plan li,.whatif li{border-bottom-color:#ccc}
@@ -7162,27 +7190,38 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 }
 </style>
 <div class="wrap">
+<div class="eyebrow"><i></i> Autonomous agent · living on a Fly Sprite</div>
 <h1><span class="sun">🌇</span> Golden Hour Coach</h1>
-<p class="sub">A personal agent living on a Fly Sprite — scores today's sunset, points your compass,
-plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites connector.</p>
+<p class="sub">Every day, with no human in the loop, this agent scores tonight's sunset,
+points your compass, plans the ride, teaches one F1 phrase — and journals the evening to Box
+through a Sprites connector. The Sprite never holds the Box token.</p>
+<div class="card call" id="callcard" style="display:none">
+ <div class="calldecision"><div class="pill" id="decision"></div>
+ <div class="callscore" id="callscore">—<small>/100</small></div>
+ <div class="calldate" id="calldate">Tonight</div></div>
+ <div style="min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
+ <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
+ <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"></div>
+ <div class="muted" id="memory" style="margin-top:6px"></div>
+ <div class="evolution" id="evolution" style="display:none"></div>
+ <div class="muted" id="selfaudit" style="margin-top:8px"></div></div>
+</div>
+
+<div class="loop" aria-label="How the agent runs itself">
+ <div><b>🕧 12:30 daily</b>It wakes itself and reads layered-cloud, visibility and air data.</div>
+ <div><b>🌇 Scores &amp; decides</b>A transparent 0–100 sunset score and a GO / MAYBE / SKIP call.</div>
+ <div><b>🧭 Plans your evening</b>Compass bearing, viewing spot, leave-by minute, kit list.</div>
+ <div><b>📓 Journals to Box</b>Saves the evening via the connector gateway — token stays out.</div>
+</div>
 <div class="loc" id="locbar">
  <button onclick="useMyLocation(this)">📍 Use my location</button>
  <button onclick="preset(this,51.51,-0.13,'Europe/London','London')">London</button>
  <button onclick="preset(this,40.71,-74.01,'America/New_York','New York')">New York</button>
  <button onclick="preset(this,35.68,139.69,'Asia/Tokyo','Tokyo')">Tokyo</button>
  <button onclick="preset(this,-33.87,151.21,'Australia/Sydney','Sydney')">Sydney</button>
- <button onclick="preset(this,null,null,null,'Demo location')">Demo location</button>
+ <button class="on" onclick="preset(this,null,null,null,'Demo location')">Demo location</button>
  <button id="focusbtn" aria-pressed="false" title="Hide the deep-dive watches; keep the call, score, compass, countdown and plan" onclick="toggleFocus(this)">✨ Focus view</button>
  <span class="muted" id="locstatus">Showing the demo location — try yours; coordinates are rounded, never stored or journalled.</span>
-</div>
-
-<div class="card call" id="callcard" style="display:none">
- <div class="pill" id="decision"></div>
- <div style="flex:1;min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
- <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
- <div class="muted" id="memory" style="margin-top:6px"></div>
- <div class="evolution" id="evolution" style="display:none"></div>
- <div class="muted" id="selfaudit" style="margin-top:8px"></div></div>
 </div>
 
 <div class="card hero">
@@ -7803,11 +7842,23 @@ window.addEventListener('online',()=>load());
 function applyData(j,stale){
   WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
   if(j.agent_call){const c=j.agent_call;
-   $('callcard').style.display='flex';
+   $('callcard').style.display='grid';
    $('decision').textContent=c.decision;
    $('decision').className='pill'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
    $('callhead').textContent=c.headline;
-   $('calldetail').textContent=c.detail;}
+   $('calldetail').textContent=c.detail;
+   const t=j.today;
+   $('callscore').innerHTML=t.score+'<small>/100</small>';
+   $('calldate').textContent=t.date+' · '+t.verdict;
+   const face=t.compass_degrees+'° '+t.compass;
+   const facts=(c.decision==='SKIP'&&c.better_day)?
+    [['Sunset',t.sunset],['Face',face],
+     ['Better bet',c.better_day.date.slice(5)+' · '+c.better_day.score+'/100'],
+     ['Leave then',c.better_day.leave_by]]:
+    [['Sunset',t.sunset],['Leave by',t.leave_by],['Face',face],
+     ['Best window',t.best_window]];
+   $('callfacts').innerHTML=facts.map(f=>
+    `<div class="callfact"><span>${f[0]}</span><b>${f[1]}</b></div>`).join('');}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
   AUDIT=j.self_audit||null;
