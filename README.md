@@ -22,13 +22,15 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health`
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery)
 
 ## Box connector
 
 Attach a Box connector in the Fly dashboard and grant it access to this Sprite (by name prefix or labels). The app auto-discovers the gateway via `sprite-env connectors find box`, or set `CONNECTOR_GATEWAY_URL`. Journal entries upload as `golden-hour-YYYY-MM-DD.json`. Without a connector, the journal falls back to local `journal.jsonl`.
 
 ## Recent improvements
+
+- Agent discovery: other agents no longer have to scrape the dashboard to learn the API — `/llms.txt` is a plain-language guide (every endpoint, the visitor-coordinate privacy contract, polite-caching note) linked from the page head, and `/.well-known/agent.json` is the same card machine-readably (capabilities, endpoints with params, privacy, no auth). Both static, no coordinates, ETag/304 like the rest of the site
 
 - Single-flight forecast cache: the upstream fetch used to run while holding the global cache lock, so one slow Open-Meteo reply for one visitor's town stalled every other place — and the daily agent — behind it for up to ~40 s. Fetches now run lock-free, one per place: concurrent requests for the same rounded location share a single fetch (and share its error honestly if it fails), different places fetch in parallel, and a request that finds a stale entry while a refresh is already running gets the stale data immediately (stale-while-revalidate, age still reported via `data_age_minutes`) instead of queueing. `/health` now reports `cache_entries` and `inflight_fetches` so the agent's load is visible at a glance. Verified with threaded tests: 5 same-place requests → 1 upstream call, two places in parallel in ~0.6 s instead of serialised, stale served in <0.3 s during a refresh, errors shared by all waiters, no leaked in-flight entries
 

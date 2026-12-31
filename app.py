@@ -6756,6 +6756,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="twitter:card" content="summary">
 <meta name="theme-color" content="#8a2a5b">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Agent guide (llms.txt)">
 <link rel="apple-touch-icon" href="/icon.svg">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -8205,6 +8206,76 @@ self.addEventListener('fetch',e=>{
 });
 """
 
+# Agent discovery: other agents (and curious humans with curl) should not
+# have to scrape the dashboard to learn the API. /llms.txt is the plain-
+# language guide; /.well-known/agent.json is the machine-readable card.
+# Both are static, carry no coordinates, and state the privacy contract:
+# visitor lat/lon are used for one forecast, never stored or journalled.
+LLMS_TXT = """# Golden Hour Coach
+
+> A personal agent on a Fly Sprite. Every day it scores the sunset
+> (0-100) from layered-cloud, visibility and rain forecasts, gives the
+> exact compass direction to face, plans a bike ride to a viewing spot,
+> teaches one F1 English commentary phrase, and journals the evening.
+
+## For agents
+
+- GET /api/today - full JSON assessment for the agent's home place:
+  score + breakdown, GO/MAYBE/SKIP call, compass degrees, leave-by and
+  best-window times, spot, plan steps, phrase, and deep-dive watches
+  (moon, planets, aurora, ISS, mirror water, smoke haze, first stars).
+- GET /api/today?lat=<lat>&lon=<lon>&tz=<IANA tz>&label=<name> - same
+  assessment for any place. Coordinates are used for that one forecast
+  only: never stored, never journalled. Round them to ~1 km first.
+- GET /api/history - the agent's own journal and memory (home only).
+- GET /feed.ics - subscribable calendar of GO golden hours only.
+  Accepts the same lat/lon/tz/label params; no coordinates in the feed.
+- GET /share.svg?day=0..6 - 1200x630 share card for a forecast day.
+- GET /health - {"ok": true, cache_entries, inflight_fetches}.
+- GET /.well-known/agent.json - machine-readable version of this guide.
+
+## Notes
+
+- Scores are a transparent formula, not a promise; each payload carries
+  a confidence level and a pre-sunset re-check time.
+- Times are local to the assessed place; ISO fields carry the offset.
+- Please cache politely: the forecast refreshes on a ~30 min cadence,
+  and /api/today sends Cache-Control: private, no-store because URLs
+  may carry visitor coordinates.
+"""
+
+AGENT_JSON = {
+    "name": "Golden Hour Coach",
+    "description": ("Personal sunset agent: scores the sunset 0-100, "
+                    "gives the compass direction to face, plans the "
+                    "ride to a viewing spot, teaches one F1 English "
+                    "phrase, and journals each evening."),
+    "capabilities": ["sunset-score", "compass-direction", "ride-plan",
+                     "week-forecast", "f1-phrase", "journal"],
+    "endpoints": [
+        {"path": "/api/today", "method": "GET",
+         "description": "Full JSON assessment (home place by default)",
+         "params": {"lat": "optional, round to ~1 km",
+                    "lon": "optional", "tz": "IANA timezone",
+                    "label": "display name"}},
+        {"path": "/api/history", "method": "GET",
+         "description": "Agent journal and memory (home place only)"},
+        {"path": "/feed.ics", "method": "GET",
+         "description": "Calendar feed of GO golden hours only"},
+        {"path": "/share.svg", "method": "GET",
+         "description": "1200x630 share card, ?day=0..6"},
+        {"path": "/health", "method": "GET",
+         "description": "Liveness plus cache load"},
+        {"path": "/llms.txt", "method": "GET",
+         "description": "Plain-language agent guide"},
+    ],
+    "privacy": ("Visitor coordinates are used for one forecast only, "
+                "never stored or journalled; the journal records only "
+                "the agent's home place."),
+    "auth": "none",
+}
+
+
 def assess_from_query(query):
     """Home assessment by default; ?lat&lon&tz&label for a visitor's place."""
     if "lat" not in query and "lon" not in query:
@@ -8305,6 +8376,12 @@ class H(BaseHTTPRequestHandler):
                 self._send(SW_JS, "text/javascript; charset=utf-8",
                            headers={"Cache-Control": "no-cache",
                                     "Service-Worker-Allowed": "/"})
+            elif parsed.path == "/llms.txt":
+                self._send(LLMS_TXT, "text/plain; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=3600"})
+            elif parsed.path == "/.well-known/agent.json":
+                self._send(AGENT_JSON,
+                           headers={"Cache-Control": "public, max-age=3600"})
             elif parsed.path == "/api/today":
                 # Live forecast (and possibly a visitor's coordinates in
                 # the URL): never let a shared cache keep it.
