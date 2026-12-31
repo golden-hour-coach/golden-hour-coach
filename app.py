@@ -50,6 +50,7 @@ PHRASES = [
 ]
 
 _caches = {}  # (lat, lon, tz_name) -> {"at": ts, "data": (weather, aqi)}
+_inflight = {}  # key -> {"event", "result", "error"} single-flight fetches
 _lock = threading.Lock()
 _TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
 
@@ -80,20 +81,54 @@ def fetch_all(lat=LAT, lon=LON, tz_name=TZ_NAME):
     cache key (rounded to ~1 km); they are never written to the journal.
     """
     key = (round(lat, 2), round(lon, 2), tz_name)
+    # Single-flight per place: the network fetch runs WITHOUT the global
+    # lock, so one slow upstream reply for one visitor's town can no
+    # longer stall every other place (or the daily agent) behind it.
+    # Concurrent requests for the same place share one fetch; requests
+    # that find a stale entry while a refresh is already running get
+    # the stale data immediately instead of queueing (its age is
+    # reported honestly via data_age_minutes).
     with _lock:
         entry = _caches.get(key)
         if entry and time.time() - entry["at"] < 3600:
             return entry["data"] + (entry["at"],)
-        try:
-            data = _fetch_fresh(key[0], key[1], tz_name)
-        except Exception:
+        flight = _inflight.get(key)
+        if flight is None:
+            flight = {"event": threading.Event(), "result": None,
+                      "error": None}
+            _inflight[key] = flight
+            leader = True
+        else:
+            leader = False
+    if not leader:
+        if entry:  # stale-while-revalidate: don't queue behind refresh
+            return entry["data"] + (entry["at"],)
+        flight["event"].wait()
+        if flight["result"] is not None:
+            return flight["result"]
+        raise flight["error"]
+    try:
+        data = _fetch_fresh(key[0], key[1], tz_name)
+    except Exception as e:
+        with _lock:
+            _inflight.pop(key, None)
             if entry:  # stale-while-error: keep serving last good data
-                return entry["data"] + (entry["at"],)
-            raise
-        if len(_caches) >= 24:  # bound memory: drop the oldest entry
+                flight["result"] = entry["data"] + (entry["at"],)
+            else:
+                flight["error"] = e
+            flight["event"].set()
+        if entry:
+            return flight["result"]
+        raise
+    with _lock:
+        if len(_caches) >= 24 and key not in _caches:
+            # bound memory: drop the oldest entry
             _caches.pop(min(_caches, key=lambda k: _caches[k]["at"]), None)
         _caches[key] = {"at": time.time(), "data": data}
-        return data + (_caches[key]["at"],)
+        flight["result"] = data + (_caches[key]["at"],)
+        _inflight.pop(key, None)
+        flight["event"].set()
+    return flight["result"]
 
 def _fetch_fresh(lat, lon, tz_name):
         for attempt in range(2):
@@ -8248,7 +8283,10 @@ class H(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         try:
             if parsed.path == "/health":
-                self._send({"ok": True})
+                with _lock:
+                    stats = {"cache_entries": len(_caches),
+                             "inflight_fetches": len(_inflight)}
+                self._send({"ok": True, **stats})
             elif parsed.path == "/manifest.webmanifest":
                 self._send(MANIFEST, "application/manifest+json",
                            headers={"Cache-Control": "public, max-age=3600"})
