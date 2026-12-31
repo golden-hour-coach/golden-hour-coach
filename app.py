@@ -6980,6 +6980,20 @@ button:active{transform:scale(.98)}
 .eyebrow i{width:7px;height:7px;border-radius:50%;background:#7bf1a8;box-shadow:0 0 9px #7bf1a8;animation:pulse 2.2s infinite}
 @keyframes pulse{50%{opacity:.35}}
 .sub{opacity:.94;margin:10px 0 18px;font-size:17px;max-width:820px}
+/* Sticky section nav: the page is one long evening plan, so a slim glass
+   bar stays pinned and shows where you are in it. */
+.secnav{position:sticky;top:10px;z-index:40;display:flex;gap:4px;align-items:center;justify-content:space-between;
+background:rgba(18,7,34,.72);backdrop-filter:blur(16px) saturate(1.2);
+border:1px solid rgba(255,209,102,.4);border-radius:99px;padding:5px;margin:0 0 16px;
+box-shadow:0 12px 34px rgba(20,4,40,.45),inset 0 1px 0 rgba(255,255,255,.22);
+overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.secnav::-webkit-scrollbar{display:none}
+.secnav a{flex:none;color:#ffe9c4;text-decoration:none;font-size:13.5px;font-weight:650;
+padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
+.secnav a.on{background:#ffd166;color:#5b2140}
+.secnav a:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media(hover:hover){.secnav a:not(.on):hover{background:rgba(255,209,102,.22)}}
+.card{scroll-margin-top:74px}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
@@ -7077,16 +7091,58 @@ border-radius:14px;padding:10px 12px;cursor:pointer;line-height:1.45}
 .kititem em{font-style:normal;font-size:11.5px;font-weight:800;color:#ffd166;
 text-transform:uppercase;letter-spacing:.5px}
 .kititem.done{opacity:.55}.kititem.done b{text-decoration:line-through}
-.call{display:grid;grid-template-columns:172px 1fr;gap:20px;align-items:stretch;
+.call{display:grid;grid-template-columns:172px 1fr;gap:20px;align-items:start;
 background:linear-gradient(135deg,rgba(255,209,102,.20),rgba(24,10,42,.66) 46%,rgba(24,10,42,.48));
 border-color:rgba(255,209,102,.55)}
 .calldecision{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center;
 background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.24);border-radius:16px;padding:16px 12px}
 .callscore{font-size:46px;line-height:1;font-weight:850;font-variant-numeric:tabular-nums;color:#ffd166;text-shadow:0 3px 22px rgba(255,160,60,.45)}
 .callscore small{font-size:17px;opacity:.9}.calldate{font-size:13px;opacity:.95}.callplace{font-size:13px;font-weight:700;color:#ffd166}
+/* Score scale: where tonight sits against the SKIP/MAYBE/GO thresholds
+   (40/60), so a bare 63 reads as "just inside GO", not just a number. */
+.callscale{width:100%;margin-top:8px}
+.cs-bar{position:relative;display:flex;gap:2px;height:8px}
+.cs-bar i{display:block;height:100%;border-radius:99px}
+.cs-skip{width:40%;background:rgba(255,255,255,.20)}
+.cs-maybe{width:20%;background:rgba(255,209,102,.48)}
+.cs-go{width:40%;background:linear-gradient(90deg,#ffd166,#ff7b54)}
+.cs-bar b{position:absolute;top:-5px;width:3px;height:18px;border-radius:99px;background:#fff;
+box-shadow:0 0 0 1px rgba(0,0,0,.35),0 2px 8px rgba(0,0,0,.45);transform:translateX(-50%);
+opacity:0;transition:left .6s ease,opacity .3s ease}
+.cs-labels{display:flex;margin-top:5px;font-size:10px;font-weight:700;letter-spacing:.08em;opacity:.88}
+.cs-labels span:nth-child(1){width:40%;text-align:center}
+.cs-labels span:nth-child(2){width:20%;text-align:center}
+.cs-labels span:nth-child(3){width:40%;text-align:center}
 .callfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
 .callfact{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.20);border-radius:14px;padding:9px 11px;min-width:0}
 .callfact span{display:block;font-size:12px;opacity:.82}.callfact b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Tonight on one line: the evening as a horizon track — leave, the best
+   window as a lit band, sunset, the predicted peak-glow minute above the
+   line, and a live "now" dot in the place's own timezone, so a judge
+   sees where tonight stands without doing clock arithmetic. */
+.calltl{margin-top:14px;min-height:98px}
+.tl-head{display:flex;justify-content:space-between;gap:12px;align-items:baseline;
+font-size:12.5px;margin-bottom:20px}
+.tl-head span{opacity:.85}.tl-head b{color:#ffd166;font-variant-numeric:tabular-nums;text-align:right}
+.tl-track{position:relative;height:10px;border-radius:99px;
+background:linear-gradient(90deg,#ffe3a3,#ffb35c 42%,#ff7b54 68%,#8a3a6e);
+box-shadow:inset 0 0 0 1px rgba(255,255,255,.35),0 4px 14px rgba(20,4,40,.35)}
+.tl-band{position:absolute;top:-3px;height:16px;border-radius:99px;
+background:rgba(255,243,196,.55);box-shadow:inset 0 0 0 1.5px #fff3c4}
+.tl-tick{position:absolute;top:-4px;width:2px;height:18px;border-radius:99px;
+background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.35);transform:translateX(-50%)}
+.tl-peak{position:absolute;top:-7px;width:11px;height:11px;background:#fff3c4;
+border:1.5px solid #7a2e5a;transform:translateX(-50%) rotate(45deg);border-radius:2px}
+.tl-now{position:absolute;top:50%;width:15px;height:15px;border-radius:50%;
+background:#fff;border:3px solid #5b2140;transform:translate(-50%,-50%);
+box-shadow:0 2px 8px rgba(0,0,0,.5);opacity:0;transition:left .6s ease,opacity .3s ease}
+.tl-label{position:absolute;top:16px;transform:translateX(-50%);text-align:center;
+font-size:11px;line-height:1.35;opacity:.92;white-space:nowrap}
+.tl-label b{display:block;font-size:12px;font-variant-numeric:tabular-nums}
+.tl-label.first{transform:none;text-align:left}
+.tl-label.last{transform:translateX(-100%);text-align:right}
+.tl-peaklabel{position:absolute;bottom:20px;transform:translateX(-50%);
+font-size:11px;white-space:nowrap;color:#ffe3a3;font-variant-numeric:tabular-nums}
 /* Phones: memory/self-audit lines wrap to many lines in the narrow call
    column and push the decision down — the journal card carries the same
    memory, so the call card keeps only the decision on small screens. */
@@ -7103,7 +7159,17 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 .evo-point{background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.28);
 border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-nums}
 .evo-point b{color:#ffd166}.evo-arrow{opacity:.75}
-@media(max-width:640px){.call{grid-template-columns:112px 1fr;gap:13px;padding:16px}.calldecision{padding:12px 8px}.callscore{font-size:34px}.call .head{font-size:17px}.callfacts{grid-template-columns:1fr 1fr}.pill{font-size:18px;padding:8px 14px}}
+/* Phones: stack the call card. The old 112px score rail stretched the
+   full height of the text column, leaving a tall empty slab with the
+   score stranded at the bottom and the fact boxes too narrow for the
+   best-window times. Decision becomes a horizontal strip on top. */
+@media(max-width:640px){.call{grid-template-columns:1fr;gap:14px;padding:16px}
+.calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:5px;padding:14px 12px}
+.calldate,.callplace,.callscale{flex-basis:100%}
+.callscore{font-size:38px}.call .head{font-size:18px}
+.callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px}
+.tl-label{font-size:10.5px}.tl-head{font-size:12px}
+.pill{font-size:18px;padding:8px 16px}}
 .sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
 border:1px solid rgba(255,255,255,.35)}
 .sky .band{position:absolute;left:-6%;right:-6%;border-radius:99px;filter:blur(7px)}
@@ -7175,6 +7241,7 @@ body.focus #clouddrift,body.focus #lensdew,body.focus #smokehaze,body.focus #mir
 body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{display:none!important}
 @media (prefers-reduced-motion:reduce){
  .sun,.eyebrow i,#callcard.loading .pill,#callcard.loading .callscore,#callcard.loading .callfact b{animation:none}
+ .cs-bar b{transition:none}
  button:hover,.swatch:hover{transform:none}
  *{transition:none!important;scroll-behavior:auto!important}
 }
@@ -7186,7 +7253,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  @page{margin:12mm}
  body{background:#fff;color:#111;min-height:0}
  .wrap{max-width:none;padding:0}
- .loc,.loop,.eyebrow,.horizon-rule,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ .secnav,.loc,.loop,.eyebrow,.horizon-rule,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
  #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
  #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
  #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
@@ -7200,6 +7267,8 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  .bar{background:#ddd}
  .plan li,.whatif li{border-bottom-color:#ccc}
  .pill{border:2px solid #111}
+ .cs-skip{background:#ccc}.cs-maybe{background:#e8c96a}.cs-go{background:#f08a4b}.cs-bar b{background:#111;box-shadow:none}
+ .tl-head b,.tl-peaklabel{color:#111}.tl-now{display:none}
  #evolution,#memory,#selfaudit{min-height:0!important}
  .hero svg text{fill:#111}
  .kititem em{color:#111}
@@ -7214,13 +7283,18 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
+<nav class="secnav" aria-label="Page sections">
+ <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a>
+</nav>
 <div class="card call loading" id="callcard" aria-live="polite">
  <div class="calldecision"><div class="pill maybe" id="decision">···</div>
  <div class="callscore" id="callscore">—<small>/100</small></div>
- <div class="calldate" id="calldate">Tonight</div><div class="callplace" id="callplace">📍 Demo location</div></div>
+ <div class="calldate" id="calldate">Tonight</div><div class="callplace" id="callplace">📍 Demo location</div>
+ <div class="callscale" aria-hidden="true"><div class="cs-bar"><i class="cs-skip"></i><i class="cs-maybe"></i><i class="cs-go"></i><b id="callmarker"></b></div><div class="cs-labels"><span>SKIP</span><span>MAYBE</span><span>GO</span></div></div></div>
  <div style="min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
  <div class="head" id="callhead">Reading tonight's sky…</div><div class="muted" id="calldetail">Layered cloud, visibility and air data are being read now — scored the same transparent way the agent scores every evening at 12:30, then checked again before sunset.</div>
  <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"><div class="callfact"><span>Sunset</span><b>—</b></div><div class="callfact"><span>Leave by</span><b>—</b></div><div class="callfact"><span>Face</span><b>—</b></div><div class="callfact"><span>Best window</span><b>—</b></div></div>
+ <div class="calltl" id="calltl"><div class="tl-head"><span>Tonight, on one line</span><b id="tl-now"></b></div><div class="tl-track" id="tl-track"></div></div>
  <div class="muted" id="memory" style="margin-top:6px;min-height:3em"></div>
  <div class="evolution" id="evolution" style="min-height:140px"></div>
  <div class="muted" id="selfaudit" style="margin-top:8px;min-height:4.5em"></div></div>
@@ -7271,7 +7345,7 @@ into its journal. No human in the loop.</p>
   <div class="muted" id="livecompass" aria-live="polite">On a phone, turn until the green marker meets the gold needle.</div></div>
 </div>
 
-<div class="card"><h3>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h3>
+<div class="card" id="skycard"><h3>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h3>
 <div class="sky" id="sky" role="img" aria-label="Simulated preview of tonight's sunset sky from forecast cloud layers">
  <div class="band" id="bandHigh"></div><div class="band" id="bandMid"></div>
  <div class="sun-disc" id="skySun"></div><div class="band" id="bandLow"></div>
@@ -7302,7 +7376,7 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="sunpathLabel" style="text-align:center"></div>
 <div class="twilight" id="twilight"></div></div>
 
-<div class="card"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
+<div class="card" id="plancard"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <div class="contingency" id="briefing" aria-live="polite"></div>
 <button id="briefBtn" onclick="speakBriefing(this)">🔊 Hear the briefing</button>
 <ol class="plan" id="plan"></ol>
@@ -7366,7 +7440,7 @@ into its journal. No human in the loop.</p>
 <div class="whatif"><b>🔀 What would change my mind</b>
 <div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
-<div class="card"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
+<div class="card" id="weekcard"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
 
 <div class="card" id="weekplancard" style="display:none"><h3>🗓️ Week planner <span class="muted" style="font-size:13px">— the agent budgets your evenings, not just tonight</span></h3>
 <p style="margin:0 0 4px"><b id="weekPlanHeadline"></b></p>
@@ -7381,7 +7455,7 @@ each city's own local date and sunset time, nothing about you involved.</p>
 <p><button id="scanbtn" onclick="scanCities(this)">🔭 Scan tonight's skies</button></p>
 <div id="cityscan" aria-live="polite"></div></div>
 
-<div class="card"><h3>🏎️ F1 phrase for the ride</h3>
+<div class="card" id="phrasecard"><h3>🏎️ F1 phrase for the ride</h3>
 <p class="phrase" id="phrase"></p><p class="muted" id="phrase2"></p>
 <button onclick="speak()">🔊 Hear it</button>
 <div id="quizbox"><p style="margin:16px 0 0"><b>🎓 Quick check</b>
@@ -7407,7 +7481,7 @@ your rating: <b id="rateValue"></b>/100</p>
 <p><button id="rateBtn" onclick="saveRating()">Save my rating</button></p>
 <div class="muted" id="rateFeedback" aria-live="polite"></div></div>
 
-<div class="card"><h3>📓 Agent journal (Box connector)</h3>
+<div class="card" id="journalcard"><h3>📓 Agent journal (Box connector)</h3>
 <p class="muted">The agent runs itself daily at 12:30, re-checks 60 minutes before
 sunset with fresh data, and saves the journal to Box — the Sprite never holds the Box token.</p>
 <div class="hist" id="hist">…</div>
@@ -7856,6 +7930,8 @@ async function load(){
   $('callcard').classList.remove('loading');
   $('locstatus').textContent='';
   $('decision').textContent='—';$('decision').className='pill skip';
+  $('callmarker').style.opacity='0';
+  $('tl-now').textContent='unreachable right now';
   $('callhead').textContent="Tonight's sky is unreachable right now";
   $('calldetail').textContent='No saved forecast on this device either — the agent retries automatically when you are back online.';
   $('verdict').textContent='⚠️ Weather data is taking a break';
@@ -7863,6 +7939,55 @@ async function load(){
  }
 }
 window.addEventListener('online',()=>load());
+// Tonight on one line (see .calltl): all times come from fields the day
+// already computed. The *_iso fields carry the place's own UTC offset,
+// so they parse to absolute instants and the "now" dot stays honest for
+// a visitor on another continent.
+let CALLTL=null;
+function tlMs(iso){return Date.parse(iso)}
+function fmtDur(ms){const m=Math.max(0,Math.round(ms/60000));
+ return m<60?m+'m':Math.floor(m/60)+'h '+(m%60?String(m%60).padStart(2,'0')+'m':'')}
+function renderCallTimeline(t,decision,tz){
+ const track=$('tl-track');if(!track)return;
+ const leave=tlMs(t.leave_iso),bs=tlMs(t.best_start_iso),
+  be=tlMs(t.best_end_iso),ss=tlMs(t.sunset_iso);
+ const peak=(t.peak_glow&&typeof t.peak_glow.offset_minutes==='number')
+  ?ss+t.peak_glow.offset_minutes*60000:null;
+ const skip=decision==='SKIP';
+ const start=skip?bs-20*60000:Math.min(leave,bs),end=be+8*60000;
+ if(!(end>start)){track.innerHTML='';CALLTL=null;return}
+ const pct=x=>Math.max(0,Math.min(100,(x-start)/(end-start)*100));
+ const hm=x=>t.best_window.split('–')[x];
+ let h=`<div class="tl-band" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
+ const labels=skip
+  ?[[bs,'Window opens',hm(0),'first'],[ss,'Sunset',t.sunset,''],[be,'Window ends',hm(1),'last']]
+  :[[leave,'Leave',t.leave_by,'first'],[bs,'Window opens',hm(0),''],
+    [ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']];
+ labels.forEach(L=>{h+=`<div class="tl-tick" style="left:${pct(L[0])}%"></div>`+
+  `<div class="tl-label ${L[3]}" style="left:${pct(L[0])}%">${L[1]}<b>${L[2]}</b></div>`});
+ if(peak!==null)h+=`<div class="tl-peak" style="left:${pct(peak)}%"></div>`+
+  `<div class="tl-peaklabel" style="left:${Math.max(9,Math.min(91,pct(peak)))}%">◆ peak ${t.peak_glow.peak_time}</div>`;
+ h+='<div class="tl-now" id="tl-dot"></div>';
+ track.innerHTML=h;
+ $('calltl').setAttribute('aria-label','Tonight timeline: '+
+  labels.map(L=>L[1]+' '+L[2]).join(', ')+
+  (peak!==null?', peak glow '+t.peak_glow.peak_time:''));
+ CALLTL={start,end,leave,bs,be,ss,skip};
+ updateCallTimelineNow();
+}
+function updateCallTimelineNow(){
+ if(!CALLTL)return;
+ const now=Date.now(),dot=$('tl-dot'),head=$('tl-now');
+ if(dot){dot.style.left=Math.max(0,Math.min(100,
+  (now-CALLTL.start)/(CALLTL.end-CALLTL.start)*100))+'%';
+  dot.style.opacity=(now>=CALLTL.start&&now<=CALLTL.end)?'1':'0'}
+ if(!head)return;
+ head.textContent=
+  now<CALLTL.leave&&!CALLTL.skip?'Leave in '+fmtDur(CALLTL.leave-now):
+  now<CALLTL.bs?(CALLTL.skip?'Window opens in ':'Best window in ')+fmtDur(CALLTL.bs-now):
+  now<=CALLTL.be?'Best window now — '+fmtDur(CALLTL.be-now)+' left':
+  "Tonight's window has passed";
+}
 function applyData(j,stale){
   WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
   if(j.agent_call){const c=j.agent_call;
@@ -7874,6 +7999,7 @@ function applyData(j,stale){
    $('calldetail').textContent=c.detail;
    const t=j.today;
    $('callscore').innerHTML=t.score+'<small>/100</small>';
+   const cm=$('callmarker');cm.style.left=Math.max(0,Math.min(100,t.score))+'%';cm.style.opacity='1';
    $('calldate').textContent=t.date+' · '+t.verdict;
    $('callplace').textContent='📍 '+(j.location?j.location.label:'Demo location');
    const face=t.compass_degrees+'° '+t.compass;
@@ -7884,7 +8010,8 @@ function applyData(j,stale){
     [['Sunset',t.sunset],['Leave by',t.leave_by],['Face',face],
      ['Best window',t.best_window]];
    $('callfacts').innerHTML=facts.map(f=>
-    `<div class="callfact"><span>${f[0]}</span><b>${f[1]}</b></div>`).join('');}
+    `<div class="callfact"><span>${f[0]}</span><b>${f[1]}</b></div>`).join('');
+   renderCallTimeline(t,c.decision,j.location?j.location.timezone:null);}
   $('memory').textContent=j.memory?'🧠 Agent memory: '+j.memory.summary:'';
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
   AUDIT=j.self_audit||null;
@@ -8075,6 +8202,7 @@ function renderNowPhase(now){
  if(document.title!==title)document.title=title;
 }
 function tick(){
+ updateCallTimelineNow();
  if(!T)return;
  drawSunPath();
  renderNowPhase(new Date());
@@ -8479,6 +8607,18 @@ function speak(){speakText(T.phrase.en)}
 function applyFocus(on){document.body.classList.toggle('focus',on);
  const b=$('focusbtn');if(b){b.setAttribute('aria-pressed',on?'true':'false');
   b.textContent=on?'🔭 Full view':'✨ Focus view';b.classList.toggle('on',on);}}
+/* Section nav: highlight the part of the evening plan on screen. */
+(function(){var links=[].slice.call(document.querySelectorAll('.secnav a'));
+var map={};links.forEach(function(a){map[a.getAttribute('href').slice(1)]=a});
+if(!('IntersectionObserver' in window))return;
+var io=new IntersectionObserver(function(es){es.forEach(function(e){
+if(e.isIntersecting){links.forEach(function(a){a.classList.remove('on')});
+var a=map[e.target.id];if(a){a.classList.add('on');
+var nav=a.parentNode;nav.scrollTo({left:a.offsetLeft-nav.clientWidth/2+a.clientWidth/2,behavior:'smooth'})}}})},
+{rootMargin:'-30% 0px -60% 0px'});
+Object.keys(map).forEach(function(id){var el=document.getElementById(id);
+if(el)io.observe(el)})})();
+
 function toggleFocus(btn){const on=!document.body.classList.contains('focus');
  applyFocus(on);try{localStorage.setItem('ghc-focus',on?'1':'0')}catch(e){}}
 try{applyFocus(localStorage.getItem('ghc-focus')==='1')}catch(e){}
