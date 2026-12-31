@@ -130,6 +130,23 @@ def _fetch_once(lat, lon, tz_name):
                for i, t in enumerate(a["hourly"]["time"])}
     except Exception:
         pass
+    # Aerosol loading (smoke/dust haze): optional by design, fetched
+    # separately so a failure here can never take the AQI down with it.
+    try:
+        q4 = urllib.parse.urlencode({
+            "latitude": lat, "longitude": lon, "timezone": tz_name,
+            "hourly": "aerosol_optical_depth,dust,pm10",
+            "forecast_days": 7})
+        ae = _get(f"https://air-quality-api.open-meteo.com/v1/air-quality?{q4}",
+                  timeout=8)
+        ah = ae.get("hourly") or {}
+        if ah.get("time"):
+            w["_aerosol"] = {
+                t: [ah["aerosol_optical_depth"][i], ah["dust"][i],
+                    ah["pm10"][i]]
+                for i, t in enumerate(ah["time"])}
+    except Exception:
+        pass
     # Second opinion: two independent weather models (DWD ICON, NOAA GFS)
     # re-score the same sunset from their own cloud layers, so a GO call
     # is never one model's fluke. Optional by design — if this fetch
@@ -4455,6 +4472,139 @@ def lens_dew_watch(h, i, score, storm_veto=False):
                            else None),
             "method": method}
 
+def smoke_haze_watch(aerosol, day, hour, score, aqi_value, pm25,
+                     visibility_km, storm_veto=False, day_index=0):
+    """Smoke & dust haze: the air itself is a filter tonight.
+
+    The score grades cloud; it cannot see the aerosol between you and
+    the sun. Wildfire smoke and desert dust redden the disc far beyond
+    a clean sunset — and past a point they swallow it whole, the sun
+    fading out well above the horizon while the score still promises
+    a show. Aerosol optical depth (AOD, CAMS via Open-Meteo) measures
+    that filter: under ~0.1 the air is crystal, 0.2-0.4 deepens the
+    red, 0.4+ turns the sun blood-red and dim, 0.8+ can erase it.
+    Dust vs fine-particle share hints at the source (labelled a hint,
+    not a certainty), and the direct-sun figure is Beer-Lambert at
+    10 degrees elevation. Health outranks the photo: a smoky sunset
+    is watched from a window, not ridden into. Missing data reports
+    'unknown', never assumed clean air."""
+    rows = []
+    for hh in (hour - 1, hour, hour + 1):
+        if 0 <= hh <= 23:
+            v = (aerosol or {}).get(f"{day}T{hh:02d}:00")
+            if v and v[0] is not None:
+                rows.append({"time": f"{hh:02d}:00", "aod": v[0],
+                             "dust": v[1], "pm10": v[2]})
+    method = ("aerosol optical depth at 550 nm (CAMS via Open-Meteo) "
+              "around sunset, dust/PM10 and PM2.5/PM10 shares hinting "
+              "at the source, direct-sun estimate by Beer-Lambert at "
+              "10° elevation; a model forecast, not a measurement")
+    if not rows:
+        return {"level": "unknown", "aod": None, "source_hint": None,
+                "direct_sun_pct": None, "dust_ugm3": None,
+                "pm10_ugm3": None, "worst_time": None, "actions": [],
+                "headline": "🟠 Smoke-haze check unavailable right now.",
+                "detail": (("That day sits beyond the aerosol "
+                            "model's ~4-day horizon, so no haze call "
+                            "yet — it fills in as the day approaches."
+                            if day_index >= 4 else
+                            "The aerosol forecast did not arrive, so "
+                            "no haze call could be made.") +
+                           " A sun that looks oddly dim or red well "
+                           "above the horizon is the tell-tale sign "
+                           "yourself."),
+                "method": method}
+    worst = max(rows, key=lambda r: r["aod"])
+    aod, dust, pm10 = worst["aod"], worst["dust"], worst["pm10"]
+    if aod < 0.1:
+        level = "crystal"
+    elif aod < 0.2:
+        level = "clear"
+    elif aod < 0.4:
+        level = "hazy"
+    elif aod < 0.8:
+        level = "smoky"
+    else:
+        level = "thick"
+    if dust is not None and pm10 and dust >= 20 and dust / pm10 >= 0.5:
+        source = "desert dust"
+    elif pm25 is not None and pm10 and pm25 / pm10 >= 0.6 and aod >= 0.2:
+        source = "fine particles — smoke or urban haze"
+    elif aod >= 0.2:
+        source = "mixed aerosol"
+    else:
+        source = "clean air"
+    disc = round(100 * math.exp(-aod / math.sin(math.radians(10))))
+    health = ""
+    if aqi_value is not None and aqi_value > 150:
+        health = (" US AQI is unhealthy — skip the ride and watch "
+                  "from a window; no sunset is worth breathing this.")
+    elif aqi_value is not None and aqi_value > 100:
+        health = (" Air is unhealthy for sensitive groups — keep the "
+                  "ride short and easy, mask if you have one.")
+    if level == "crystal":
+        headline = (f"🟠 Crystal air (aerosol depth {aod:.2f}): nothing "
+                    f"between you and the sun but sky — colours will "
+                    f"be clean and true, the disc sharp to the horizon.")
+    elif level == "clear":
+        headline = (f"🟠 Fairly clear air (aerosol depth {aod:.2f}): a "
+                    f"touch of haze to warm the colours, no dimming "
+                    f"worth planning around.")
+    elif level == "hazy":
+        headline = (f"🟠 Hazy glow (aerosol depth {aod:.2f}, looks "
+                    f"like {source}): expect a deeper red sun than the "
+                    f"score alone suggests — the air is doing half "
+                    f"the painting.{health}")
+    elif level == "smoky":
+        headline = (f"🟠 Smoky sunset (aerosol depth {aod:.2f}, looks "
+                    f"like {source}): a blood-red, dimmed disc is "
+                    f"likely and it may fade before the horizon — "
+                    f"arrive early, the show ends ahead of schedule."
+                    f"{health}")
+    else:
+        headline = (f"🟠 Thick haze (aerosol depth {aod:.2f}, looks "
+                    f"like {source}): the sun may vanish into the murk "
+                    f"well above the horizon whatever the cloud score "
+                    f"says — treat any colour as a bonus.{health}")
+    detail = (f"Why: aerosol depth peaks at {aod:.2f} around "
+              f"{worst['time']}"
+              + (f", dust {dust:.0f} µg/m³" if dust is not None else "")
+              + (f", PM10 {pm10:.0f} µg/m³" if pm10 is not None else "")
+              + (f", PM2.5 {pm25:.0f} µg/m³" if pm25 is not None else "")
+              + f"; direct sun at 10° up ≈ {disc}% of a clear evening"
+              + (f", visibility {visibility_km:.0f} km"
+                 if visibility_km is not None else "") + ".")
+    actions = []
+    if level in ("hazy", "smoky", "thick"):
+        actions = [
+            {"icon": "🎨", "text": (
+                "Lock white balance (daylight or ~5500 K): auto white "
+                "balance helpfully removes exactly the red you came "
+                "for.")},
+            {"icon": "🌇", "text": (
+                "Shoot earlier than usual — a hazed sun dims fast and "
+                "can disappear minutes before the printed sunset; "
+                "silhouettes against the glow beat the disc itself.")},
+            {"icon": "👁️", "text": (
+                "A dimmed sun is not a safe sun through a lens or "
+                "binoculars: frame on the screen, never stare through "
+                "optics at it.")}]
+        if aqi_value is not None and aqi_value > 100:
+            actions.insert(0, {"icon": "😷", "text": (
+                "Well-fitting mask (FFP2/N95) for the ride, and keep "
+                "the effort easy — you breathe far more air cycling "
+                "than standing at the spot.")})
+    if storm_veto and level in ("hazy", "smoky", "thick"):
+        headline = ("🟠 Smoke-haze watch stands down tonight — the "
+                    "thunderstorm veto wins; watch the murk from "
+                    "indoors. " + headline)
+    return {"level": level, "aod": round(aod, 2),
+            "source_hint": source, "direct_sun_pct": disc,
+            "dust_ugm3": round(dust) if dust is not None else None,
+            "pm10_ugm3": round(pm10) if pm10 is not None else None,
+            "worst_time": worst["time"], "headline": headline,
+            "detail": detail, "actions": actions, "method": method}
+
 def mirror_watch(h, i, score, rain, spot_name, storm_veto=False):
     """Mirror water: will the lake double the sky tonight?
 
@@ -4750,6 +4900,178 @@ def cloud_drift_watch(h, i, az, low, mid, high, score,
             "headline": headline, "detail": detail,
             "actions": actions, "method": method}
 
+# Brightest naked-eye stars: name, constellation, RA deg, Dec deg, mag.
+_BRIGHT_STARS = [
+    ("Sirius", "Canis Major", 101.287, -16.716, -1.46),
+    ("Canopus", "Carina", 95.988, -52.696, -0.74),
+    ("Arcturus", "Boötes", 213.915, 19.182, -0.05),
+    ("Vega", "Lyra", 279.235, 38.784, 0.03),
+    ("Capella", "Auriga", 79.172, 45.998, 0.08),
+    ("Rigel", "Orion", 78.634, -8.202, 0.13),
+    ("Procyon", "Canis Minor", 114.825, 5.225, 0.34),
+    ("Betelgeuse", "Orion", 88.793, 7.407, 0.42),
+    ("Altair", "Aquila", 297.696, 8.868, 0.76),
+    ("Aldebaran", "Taurus", 68.980, 16.509, 0.86),
+    ("Antares", "Scorpius", 247.352, -26.432, 0.96),
+    ("Spica", "Virgo", 201.298, -11.161, 0.97),
+    ("Pollux", "Gemini", 116.329, 28.026, 1.14),
+    ("Fomalhaut", "Piscis Austrinus", 344.413, -29.622, 1.16),
+    ("Deneb", "Cygnus", 310.358, 45.280, 1.25),
+    ("Regulus", "Leo", 152.093, 11.967, 1.35),
+    ("Castor", "Gemini", 113.650, 31.888, 1.58),
+    ("Polaris", "Ursa Minor", 37.954, 89.264, 1.98),
+]
+
+def first_stars_watch(sunset_dt, lat, lon, low, mid, high, vis,
+                      twilight, moon, score, storm_veto=False):
+    """First stars: which bright star punches through the afterglow first?
+
+    Planets get a card, the dark sky gets a score, but nobody names the
+    first star — the small ceremony that ends golden hour. The agent
+    places eighteen brightest naked-eye stars by sidereal time (no
+    extra API), then scans dusk in 5-minute steps: a star counts as
+    'out' when it stands above 8 degrees and its magnitude beats a
+    limiting magnitude that deepens with twilight (about mag 1 at civil
+    dusk, 3.5 at nautical, 5.5 at astronomical), docked for moonlight,
+    haze and low-altitude extinction. Cloud is the honest gate: under a
+    sealed sky the geometry still runs but the call says you will not
+    see it. White nights, where twilight never deepens, report that
+    instead of inventing a first star."""
+    phases = {p["key"]: p["minutes_from_sunset"]
+              for p in (twilight or {}).get("phases", [])}
+    civil, nautical, astro = (phases.get("civil_dusk"),
+                              phases.get("nautical_dusk"),
+                              phases.get("astronomical_dusk"))
+    cloud = round(100 * (1 - (1 - low / 100) * (1 - mid / 100)
+                         * (1 - high / 100)))
+    illum = (moon or {}).get("illumination_pct") or 0
+    method = ("eighteen brightest stars placed by sidereal time; "
+              "scanned every 5 min from sunset, a star is 'out' above "
+              "8° once its magnitude beats the twilight limiting "
+              "magnitude (≈1 civil dusk, ≈3.5 nautical, ≈5.5 "
+              "astronomical), docked for moonlight, haze and "
+              "low-altitude extinction. Times are ±10 min — eyes, "
+              "streetlights and thin cloud move them; city skies run "
+              "later than the number")
+    base = {"cloud_pct": cloud, "moon_illumination_pct": illum,
+            "method": method, "stars": [], "first": None}
+    if civil is None:
+        return {**base, "level": "low",
+                "headline": "⭐ No first star tonight — twilight never "
+                            "deepens past civil dusk here, so the sky "
+                            "stays too bright for stars.",
+                "detail": "White-night geometry: the sun never sinks "
+                          "6° below the horizon, and even Sirius needs "
+                          "a darker sky than that.",
+                "actions": []}
+    anchors = [(0, -2.0), (civil, 1.0)]
+    if nautical is not None:
+        anchors.append((nautical, 3.5))
+    if astro is not None:
+        anchors += [(astro, 5.5), (astro + 60, 6.0)]
+    else:
+        anchors.append((civil + 120, 2.5))
+    def limit_mag(mins):
+        if mins <= anchors[0][0]:
+            return anchors[0][1]
+        for (m0, l0), (m1, l1) in zip(anchors, anchors[1:]):
+            if mins <= m1:
+                return l0 + (l1 - l0) * (mins - m0) / max(1, m1 - m0)
+        return anchors[-1][1]
+    moon_dock = 0.7 * illum / 100
+    haze_dock = 0.6 if vis < 5 else 0.3 if vis < 10 else 0.0
+    end_min = (astro + 30) if astro is not None else civil + 120
+    found = []
+    for name, constel, ra, dec, mag in _BRIGHT_STARS:
+        for mins in range(0, int(end_min) + 1, 5):
+            dt = sunset_dt + timedelta(minutes=mins)
+            alt, az = _radec_altaz(ra, dec, dt, lat, lon)
+            if alt < 8:
+                continue
+            eff_mag = mag + (0.5 if alt < 15 else 0.0)
+            if eff_mag <= limit_mag(mins) - moon_dock - haze_dock:
+                found.append({
+                    "name": name, "constellation": constel,
+                    "magnitude": mag, "appears_at": f"{dt:%H:%M}",
+                    "minutes_after_sunset": mins,
+                    "altitude_deg": round(alt),
+                    "azimuth_deg": round(az) % 360,
+                    "compass": COMPASS8[round(az / 45) % 8]})
+                break
+    found.sort(key=lambda x: (x["minutes_after_sunset"],
+                              x["magnitude"]))
+    stars = found[:5]
+    base["stars"] = stars
+    if not stars:
+        return {**base, "level": "low",
+                "headline": "⭐ No bright star clears the horizon "
+                            "tonight before true night — the first "
+                            "stars are below your skyline.",
+                "detail": "Geometry, not cloud: none of the eighteen "
+                          "brightest stands above 8° while it is dark "
+                          "enough to see it.",
+                "actions": []}
+    first = stars[0]
+    base["first"] = first["name"]
+    sealed = cloud >= 85
+    if sealed:
+        level = "watch"
+    elif nautical is not None and \
+            first["minutes_after_sunset"] <= nautical and cloud <= 60:
+        level = "promising"
+    elif cloud <= 75:
+        level = "possible"
+    else:
+        level = "watch"
+    where = (f"{first['name']} ({first['constellation']}) around "
+             f"{first['appears_at']}, ≈{first['altitude_deg']}° up "
+             f"facing {first['azimuth_deg']}° {first['compass']}")
+    if level == "promising":
+        headline = (f"⭐ First star tonight: {where} — watch it punch "
+                    f"through the afterglow before the colour is even "
+                    f"gone.")
+    elif level == "possible":
+        headline = (f"⭐ First star likely {where} — give your eyes "
+                    f"the dark and it should be there.")
+    elif sealed:
+        headline = (f"⭐ First star hidden tonight — {where} on "
+                    f"paper, but {cloud}% combined cloud seals the "
+                    f"sky; geometry cannot beat a lid.")
+    else:
+        headline = (f"⭐ First star doubtful — {where}, but {cloud}% "
+                    f"combined cloud will likely swallow it.")
+    runners = "; ".join(
+        f"{x['name']} ~{x['appears_at']} facing {x['azimuth_deg']}° "
+        f"{x['compass']}" for x in stars[1:])
+    detail = (f"Why: combined cloud {cloud}%, moon {illum}% lit"
+              + (f", visibility {round(vis)} km" if vis else "")
+              + (f". Then: {runners}." if runners else ".")
+              + " A star near the sunset glow needs a darker sky "
+                "than the same star opposite it — the scan already "
+                "charges for altitude, not for which way the glow "
+                "sits, so treat glow-side times as optimistic.")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        actions = [
+            {"icon": "⭐", "text": f"Face {first['azimuth_deg']}° "
+             f"{first['compass']} from about {first['appears_at']} "
+             f"and look ≈{first['altitude_deg']}° up — roughly "
+             f"{max(1, round(first['altitude_deg'] / 10))} fist(s) "
+             f"above the horizon."},
+            {"icon": "👁️", "text": "Dark-adapt on purpose: phone "
+             "face-down for the last ten minutes of colour and the "
+             "first star arrives minutes earlier for you."},
+            {"icon": "📸", "text": "Blue-hour frame: one star over "
+             "the last band of colour is the shot — tripod or a "
+             "wall, 2–4 s, and let the foreground go black."}]
+    if storm_veto and level in ("promising", "possible"):
+        headline = ("⭐ First-stars coach stands down tonight — the "
+                    "thunderstorm veto wins; watch from indoors. "
+                    + headline)
+        actions = []
+    return {**base, "level": level, "headline": headline,
+            "detail": detail, "actions": actions}
+
 def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     sunset = w["daily"]["sunset"][di]
     day = sunset[:10]
@@ -4949,8 +5271,25 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _drift = cloud_drift_watch(h, i, az, low, mid, high, score,
                                storm_veto=storm["veto"])
     _dew = lens_dew_watch(h, i, score, storm_veto=storm["veto"])
+    _smoke = smoke_haze_watch(w.get("_aerosol"), day, hour, score,
+                              a[0], a[1], vis,
+                              storm_veto=storm["veto"], day_index=di)
     _mirror = mirror_watch(h, i, score, rain, spot[0],
                            storm_veto=storm["veto"])
+    _stars = first_stars_watch(sunset_dt, lat, lon, low, mid, high,
+                               vis, twilight, _moon, score,
+                               storm_veto=storm["veto"])
+    if _stars["level"] == "promising" and score >= 40 \
+            and not storm["veto"] and _stars["stars"]:
+        _fs = _stars["stars"][0]
+        step = {"time": _fs["appears_at"], "icon": "⭐",
+                "text": (f"First star: {_fs['name']} "
+                         f"≈{_fs['altitude_deg']}° up facing "
+                         f"{_fs['azimuth_deg']}° {_fs['compass']} — "
+                         f"the afterglow's last act")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     if _mirror["level"] == "promising" and not storm["veto"]:
         step = {"time": sunset[11:16], "icon": "🪞",
                 "text": ("Mirror water — get low at the edge and "
@@ -5049,7 +5388,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark, "moonrise": _moonrise,
         "compass_declination": _decl, "horizon": _horizon,
-        "cloud_drift": _drift, "lens_dew": _dew, "mirror": _mirror,
+        "cloud_drift": _drift, "lens_dew": _dew, "smoke_haze": _smoke,
+        "mirror": _mirror, "first_stars": _stars,
         "iss": _iss,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
@@ -5142,6 +5482,11 @@ def briefing(t):
             _pl = t["planets"]
             risk = (f" And stay past the afterglow for "
                     f"{_pl['best']}, tonight's planet.")
+        elif (t.get("first_stars") or {}).get("level") == "promising":
+            _fs = t["first_stars"]["stars"][0]
+            risk = (f" And stay for the first star: {_fs['name']} "
+                    f"around {_fs['appears_at']} facing "
+                    f"{_fs['azimuth_deg']} degrees {_fs['compass']}.")
         elif (t.get("moonrise") or {}).get("level") == "golden":
             _mr = t["moonrise"]
             risk = (f" And it is a double golden hour: turn around at "
@@ -5277,9 +5622,17 @@ def advice(t):
             and not storm.get("veto"):
         out.append(dw["headline"] + " Microfibre cloth in a dry "
                    "pocket.")
+    sm = t.get("smoke_haze") or {}
+    if (sm.get("level") in ("smoky", "thick")
+            or (sm.get("level") == "hazy" and t["score"] >= 75)) \
+            and not storm.get("veto"):
+        out.append(sm["headline"])
     mw = t.get("mirror") or {}
     if mw.get("level") == "promising" and not storm.get("veto"):
         out.append(mw["headline"])
+    fs = t.get("first_stars") or {}
+    if fs.get("level") == "promising" and not storm.get("veto"):
+        out.append(fs["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -5424,6 +5777,16 @@ def photo_tips(t):
                        f"{dw['worst_time']} — cap on between shots, "
                        f"wipe with microfibre before peak glow, and "
                        f"check the front element, not just the sky.")
+    sm = t.get("smoke_haze") or {}
+    if sm.get("level") in ("hazy", "smoky", "thick") \
+            and t["score"] >= 40 \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🟠 Haze shot: aerosol depth {sm['aod']} "
+                       f"({sm['source_hint']}) — lock white balance "
+                       f"near daylight so auto-WB does not erase the "
+                       f"red, shoot earlier than usual before the "
+                       f"disc fades into the murk, and expose for "
+                       f"silhouettes against the glow.")
     mw = t.get("mirror") or {}
     if mw.get("level") in ("promising", "possible") \
             and t["score"] >= 60 \
@@ -5433,6 +5796,16 @@ def photo_tips(t):
                        f"~{mw['calmest_time']}) — get low at the "
                        "water's edge, horizon centred, and fire in "
                        "the lulls between gusts.")
+    fs = t.get("first_stars") or {}
+    if fs.get("level") in ("promising", "possible") \
+            and t["score"] >= 40 \
+            and not (t.get("storm") or {}).get("veto") and fs.get("stars"):
+        _fs = fs["stars"][0]
+        tips.insert(1, f"⭐ First-star frame: {_fs['name']} ~"
+                       f"{_fs['appears_at']} facing "
+                       f"{_fs['azimuth_deg']}° {_fs['compass']} — "
+                       f"2–4 s on a wall or tripod while the last "
+                       f"colour band still holds.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -5506,6 +5879,11 @@ def kit_list(t):
         add("🧽", "Microfibre cloth, dry pocket",
             "lens dew likely — the front element will mist between "
             "shots", True)
+    sm = t.get("smoke_haze") or {}
+    if sm.get("level") in ("smoky", "thick"):
+        add("😷", "Well-fitting mask (FFP2/N95)",
+            "smoke/dust haze at sunset — you breathe far more air "
+            "cycling than standing at the spot", True)
     gl = t.get("glare") or {}
     if gl.get("level") in ("high", "medium"):
         add("🕶️", "Sunglasses + clear lenses",
@@ -6096,8 +6474,14 @@ def calendar_feed(result):
                 + ([f"Lens dew: {d['lens_dew']['headline']}"]
                    if (d.get("lens_dew") or {}).get("level")
                    == "high" else [])
+                + ([f"Smoke haze: {d['smoke_haze']['headline']}"]
+                   if (d.get("smoke_haze") or {}).get("level")
+                   in ("smoky", "thick") else [])
                 + ([f"Mirror water: {d['mirror']['headline']}"]
                    if (d.get("mirror") or {}).get("level")
+                   == "promising" else [])
+                + ([f"First star: {d['first_stars']['headline']}"]
+                   if (d.get("first_stars") or {}).get("level")
                    == "promising" else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
@@ -6240,6 +6624,55 @@ def history(limit=14):
         if isinstance(r.get("date"), str):
             seen[r["date"]] = r
     return [seen[k] for k in sorted(seen)[-limit:]][::-1]
+
+def journal_memory():
+    """The agent remembers: streaks and personal bests from its journal.
+
+    Self-audit grades noon-vs-recheck accuracy; this is the longer memory
+    — how many evenings it has called GO, the best sky it has ever scored,
+    whether good evenings are running in a streak, and whether the last
+    week is trending kinder than the week before. Pure journal arithmetic,
+    home location only, no extra API call. A streak counts consecutive
+    calendar days ending at the latest entry, so a gap in the journal
+    breaks it honestly instead of inflating it."""
+    by_date = {}
+    for r in _journal_rows():
+        if isinstance(r.get("date"), str) and isinstance(
+                r.get("score"), (int, float)):
+            by_date[r["date"]] = round(r["score"])  # last entry wins
+    days = sorted(by_date)
+    if not days:
+        return {"days": 0, "go_days": 0, "best": None, "go_streak": 0,
+                "recent_avg": None, "summary": (
+                    "No journal memory yet — the first entry starts "
+                    "the streak.")}
+    scores = [by_date[d] for d in days]
+    best_date = max(days, key=lambda d: by_date[d])
+    streak = 0
+    cursor = date.fromisoformat(days[-1])
+    while by_date.get(cursor.isoformat(), 0) >= 60:
+        streak += 1
+        cursor -= timedelta(days=1)
+    recent = scores[-7:]
+    recent_avg = round(sum(recent) / len(recent))
+    prior = scores[-14:-7]
+    trend = ""
+    if len(prior) >= 3:
+        delta = recent_avg - round(sum(prior) / len(prior))
+        trend = (f" The last {len(recent)} evenings average "
+                 f"{recent_avg}/100, "
+                 + (f"{delta} kinder than the week before." if delta >= 5
+                    else f"{-delta} harsher than the week before."
+                    if delta <= -5 else "about level with the week before."))
+    go_days = sum(1 for v in scores if v >= 60)
+    summary = (f"{len(days)} evenings remembered, {go_days} called GO; "
+               f"best sky so far {by_date[best_date]}/100 on {best_date}"
+               + (f"; on a {streak}-evening GO streak." if streak >= 2
+                  else ".") + trend)
+    return {"days": len(days), "go_days": go_days,
+            "best": {"date": best_date, "score": by_date[best_date]},
+            "go_streak": streak, "recent_avg": recent_avg,
+            "summary": summary}
 
 def box_files():
     gw = _gateway()
@@ -6457,6 +6890,16 @@ border-bottom:1px solid rgba(255,255,255,.12)}
 @keyframes float{50%{transform:translateY(-6px)}}
 :focus-visible{outline:3px solid #ffd166;outline-offset:3px;border-radius:8px}
 .day:focus-visible,.swatch:focus-visible{outline-offset:-3px}
+/* Focus view: the agent has grown twenty-plus deep-dive watches; one tap
+   folds them away so the call, score, compass, countdown and plan are
+   the whole page. Nothing is removed - toggling back restores every box,
+   and the choice is remembered on this device only. */
+body.focus #glare,body.focus #ridehome,body.focus #fogfrost,body.focus #ground,
+body.focus #snow,body.focus #barometer,body.focus #uv,body.focus #thermal,
+body.focus #daylight,body.focus #optical,body.focus #sundisc,body.focus #planets,
+body.focus #darksky,body.focus #moonrise,body.focus #declination,body.focus #horizon,
+body.focus #clouddrift,body.focus #lensdew,body.focus #smokehaze,body.focus #mirror,
+body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{display:none!important}
 @media (prefers-reduced-motion:reduce){
  .sun{animation:none}
  button:hover,.swatch:hover{transform:none}
@@ -6474,6 +6917,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
  <button onclick="preset(this,35.68,139.69,'Asia/Tokyo','Tokyo')">Tokyo</button>
  <button onclick="preset(this,-33.87,151.21,'Australia/Sydney','Sydney')">Sydney</button>
  <button onclick="preset(this,null,null,null,'Demo location')">Demo location</button>
+ <button id="focusbtn" aria-pressed="false" title="Hide the deep-dive watches; keep the call, score, compass, countdown and plan" onclick="toggleFocus(this)">✨ Focus view</button>
  <span class="muted" id="locstatus">Showing the demo location — try yours; coordinates are rounded, never stored or journalled.</span>
 </div>
 
@@ -6570,10 +7014,12 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="horizon" id="horizon" aria-live="polite"></div>
 <div class="horizon" id="clouddrift" aria-live="polite"></div>
 <div class="horizon" id="lensdew" aria-live="polite"></div>
+<div class="horizon" id="smokehaze" aria-live="polite"></div>
 <div class="horizon" id="mirror" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <div class="meteor" id="iss" aria-live="polite"></div>
+<div class="planets" id="firststars" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
@@ -6826,7 +7272,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}${w.mirror&&w.mirror.level==='promising'?' 🪞':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}${w.smoke_haze&&['smoky','thick'].includes(w.smoke_haze.level)?' 🟠':''}${w.mirror&&w.mirror.level==='promising'?' 🪞':''}${w.first_stars&&w.first_stars.level==='promising'?' ⭐':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -6979,6 +7425,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${dw.detail}</div>`+
   (dw.actions&&dw.actions.length?`<ul>`+dw.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${dw.method}.</div>`:'';
+ const sm=T.smoke_haze;
+ $('smokehaze').innerHTML=sm?`<b>🟠 Smoke & dust haze — the air is a filter</b>`+
+  `<div style="margin-top:4px">${sm.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${sm.detail}</div>`+
+  (sm.actions&&sm.actions.length?`<ul>`+sm.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${sm.method}.</div>`:'';
  const mw=T.mirror;
  $('mirror').innerHTML=mw?`<b>🪞 Mirror water — will the lake double the sky?</b>`+
   `<div style="margin-top:4px">${mw.headline}</div>`+
@@ -6997,6 +7449,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${is.detail}</div>`+
   (is.actions&&is.actions.length?`<ul>`+is.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${is.method}.</div>`:'';
+ const fs=T.first_stars;
+ $('firststars').innerHTML=fs?`<b>⭐ First stars — who punches through the afterglow first?</b>`+
+  `<div style="margin-top:4px">${fs.headline}</div>`+
+  (fs.stars&&fs.stars.length?`<div class="muted" style="margin-top:4px">`+fs.stars.map(x=>`${x.name} ~${x.appears_at} · ${x.altitude_deg}° up · ${x.azimuth_deg}° ${x.compass}`).join(' &nbsp;·&nbsp; ')+`</div>`:'')+
+  `<div class="muted" style="margin-top:4px">${fs.detail}</div>`+
+  (fs.actions&&fs.actions.length?`<ul>`+fs.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${fs.method}.</div>`:'';
  const me=T.meteor;
  $('meteor').innerHTML=me?`<b>☄️ Meteor watch — after the afterglow</b>`+
   `<div style="margin-top:4px">${me.headline}</div>`+
@@ -7294,6 +7753,7 @@ async function hist(){
  catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';return;}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
+ if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;
  $('hist').innerHTML+=(j.history.length?j.history.map(r=>
   `${r.date} · <b>${r.score}/100</b> ${r.verdict} · sunset ${r.sunset} · saved by ${r.saved_by||'manual'}`).join('<br>')
   :'No entries yet.')+(j.box_files.length?`<br><span class="muted">In Box: ${j.box_files.join(', ')}</span>`:'');
@@ -7328,7 +7788,9 @@ async function copyPlan(btn){
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.lens_dew&&['high','medium'].includes(T.lens_dew.level)?[T.lens_dew.headline+' '+T.lens_dew.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.smoke_haze&&['hazy','smoky','thick'].includes(T.smoke_haze.level)?[T.smoke_haze.headline+' '+T.smoke_haze.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.mirror&&['promising','possible'].includes(T.mirror.level)?[T.mirror.headline+' '+T.mirror.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.first_stars&&['promising','possible'].includes(T.first_stars.level)?[T.first_stars.headline+' '+T.first_stars.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.iss&&['promising','possible'].includes(T.iss.level)?['🛰️ '+T.iss.headline+' '+T.iss.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
@@ -7647,6 +8109,12 @@ function speakBriefing(btn){
  btn.textContent='⏹️ Stop briefing';speechSynthesis.speak(u);
 }
 function speak(){speakText(T.phrase.en)}
+function applyFocus(on){document.body.classList.toggle('focus',on);
+ const b=$('focusbtn');if(b){b.setAttribute('aria-pressed',on?'true':'false');
+  b.textContent=on?'🔭 Full view':'✨ Focus view';b.classList.toggle('on',on);}}
+function toggleFocus(btn){const on=!document.body.classList.contains('focus');
+ applyFocus(on);try{localStorage.setItem('ghc-focus',on?'1':'0')}catch(e){}}
+try{applyFocus(localStorage.getItem('ghc-focus')==='1')}catch(e){}
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 load();
 </script></html>"""
@@ -7730,6 +8198,21 @@ class H(BaseHTTPRequestHandler):
         # browser second-guessing our content types.
         headers.setdefault("X-Content-Type-Options", "nosniff")
         headers.setdefault("Referrer-Policy", "no-referrer")
+        # The page is fully self-contained (inline script/style, no
+        # external hosts), so lock everything to 'self': no framing
+        # (clickjacking), no base-tag hijack, no form posts elsewhere.
+        # blob: is needed for the .ics download, data: for icons.
+        headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+            "connect-src 'self'; worker-src 'self'; manifest-src 'self'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+        # Geolocation stays available to the page itself (visitor
+        # location button); camera/mic/payment are never used.
+        headers.setdefault(
+            "Permissions-Policy",
+            "geolocation=(self), camera=(), microphone=(), payment=()")
         if (status == 200 and len(body) > 1024
                 and "gzip" in (self.headers.get("Accept-Encoding")
                                or "")):
@@ -7769,7 +8252,15 @@ class H(BaseHTTPRequestHandler):
             elif parsed.path == "/manifest.webmanifest":
                 self._send(MANIFEST, "application/manifest+json",
                            headers={"Cache-Control": "public, max-age=3600"})
-            elif parsed.path == "/icon.svg":
+            elif parsed.path == "/robots.txt":
+                # Keep crawlers off the API: /api/today URLs can carry a
+                # visitor's coordinates, which must never be indexed.
+                self._send("User-agent: *\nAllow: /\nDisallow: /api/\n",
+                           "text/plain; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=86400"})
+            elif parsed.path in ("/icon.svg", "/favicon.ico"):
+                # Browsers probe /favicon.ico even with an SVG icon
+                # declared; serve the same artwork instead of a 404.
                 self._send(ICON_SVG, "image/svg+xml; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=86400"})
             elif parsed.path == "/sw.js":
@@ -7806,6 +8297,7 @@ class H(BaseHTTPRequestHandler):
                     nxt += timedelta(days=1)
                 hist = history()
                 self._send({"history": hist, "box_files": box_files(),
+                            "memory": journal_memory(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
                                       "last_saved_by": hist[0].get("saved_by") if hist else None,
                                       "entries": len(hist)}},
