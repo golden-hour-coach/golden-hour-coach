@@ -4455,6 +4455,146 @@ def lens_dew_watch(h, i, score, storm_veto=False):
                            else None),
             "method": method}
 
+def mirror_watch(h, i, score, rain, spot_name, storm_veto=False):
+    """Mirror water: will the lake double the sky tonight?
+
+    The score grades the sky; nobody grades the water it reflects in.
+    A reflection needs the surface calm — sustained wind roughens it
+    and gusts stipple it between lulls — so the agent reads hourly
+    wind and gusts from an hour before sunset to two after, folds
+    gusts into an effective wind, and calls the surface glassy,
+    rippled, textured, choppy or rough (with the Beaufort number).
+    Glassy water under a 60+ sky is the double-sunset shot; the same
+    calm under a grey sky reflects grey, and rain dimples even a
+    calm surface, so both honestly downgrade the call. The forecast
+    wind is at 10 m over land: a sheltered shore runs calmer than
+    the number, an exposed fetch rougher — said out loud, not hidden.
+    Missing wind data reports 'unknown', never an assumed mirror."""
+    winds = h.get("wind_speed_10m") or []
+    gusts = h.get("wind_gusts_10m") or []
+    times = h.get("time") or []
+    rows = []
+    for j in range(max(0, i - 1), min(len(times), i + 3)):
+        wind = winds[j] if j < len(winds) else None
+        if wind is None:
+            continue
+        gust = gusts[j] if j < len(gusts) else None
+        eff = wind + (0.25 * max(0.0, gust - wind)
+                      if gust is not None else 0.0)
+        rows.append({"time": times[j][11:16], "wind_kmh": round(wind),
+                     "gusts_kmh": (round(gust) if gust is not None
+                                   else None),
+                     "effective_kmh": round(eff, 1),
+                     "is_sunset_hour": j == i})
+    method = ("hourly wind + gusts, sunset −1 h to +2 h; gusts fold "
+              "into an effective wind (wind + ¼ of the gust excess) "
+              "and the calmest hour sets the surface call — glassy "
+              "≤7, rippled ≤13, textured ≤20, choppy ≤30 km/h "
+              "effective. Forecast wind is at 10 m over land, so a "
+              "sheltered shore runs calmer and an exposed fetch "
+              "rougher than the number")
+    if not rows:
+        return {"level": "unknown", "surface": None,
+                "headline": "🪞 Mirror-water check unavailable "
+                            "right now.",
+                "detail": ("The forecast carried no wind data, so "
+                           "no reflection call could be made — "
+                           "judge the surface when you arrive."),
+                "actions": [], "rows": [], "calmest_time": None,
+                "calmest_effective_kmh": None, "beaufort": None,
+                "method": method}
+    calm = min(rows, key=lambda r: r["effective_kmh"])
+    eff = calm["effective_kmh"]
+    if eff <= 7:
+        surface = "glassy"
+    elif eff <= 13:
+        surface = "rippled"
+    elif eff <= 20:
+        surface = "textured"
+    elif eff <= 30:
+        surface = "choppy"
+    else:
+        surface = "rough"
+    beaufort = next((b for b, cap in enumerate(
+        [1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118])
+        if calm["wind_kmh"] < cap), 12)
+    waterside = any(k in spot_name for k in
+                    ("Lakeside", "Riverside", "Wetland"))
+    if surface == "glassy" and score >= 60:
+        level = "promising"
+    elif (surface in ("glassy", "rippled") and score >= 40) or \
+            (surface == "rippled" and score >= 60):
+        level = "possible"
+    elif surface == "textured" and score >= 60:
+        level = "watch"
+    else:
+        level = "low"
+    rain_note = ""
+    if rain >= 50 and level == "promising":
+        level = "possible"
+        rain_note = (f" Rain chance {rain}% though — raindrops "
+                     "dimple even a calm surface, so shoot between "
+                     "showers.")
+    gust_txt = (f", gusts {calm['gusts_kmh']} km/h"
+                if calm["gusts_kmh"] is not None else "")
+    facts = (f"calmest around {calm['time']}: wind "
+             f"{calm['wind_kmh']} km/h{gust_txt} "
+             f"(Beaufort {beaufort})")
+    if level == "promising":
+        headline = (f"🪞 Mirror water tonight — {facts}, so the "
+                    f"surface should sit glassy and double the sky"
+                    + (" at your waterside spot." if waterside else
+                       "; worth standing by water for it.")
+                    + rain_note)
+    elif level == "possible":
+        headline = (f"🪞 Reflection possible — {facts}; expect a "
+                    f"{surface} surface that smears the colours "
+                    f"rather than mirroring them." + rain_note)
+    elif level == "watch":
+        headline = (f"🪞 Textured water — {facts}; no mirror, but "
+                    "the ripple will glitter under the colour.")
+    elif surface in ("glassy", "rippled"):
+        headline = (f"🪞 Calm water, quiet sky — {facts}, but a "
+                    f"{score}/100 sky reflected is still "
+                    f"{score}/100; save the mirror shot for a "
+                    "better evening.")
+    else:
+        headline = (f"🪞 No mirror tonight — {facts}; a {surface} "
+                    "surface breaks the reflection into glitter.")
+    detail = ("Why: " + "; ".join(
+        f"{r['time']} {r['wind_kmh']} km/h"
+        + (f"/gusts {r['gusts_kmh']}" if r["gusts_kmh"] is not None
+           else "") for r in rows)
+        + ". Sheltered corners calm first — the lee of a bank or "
+          "reed bed can mirror while open water still ripples.")
+    actions = []
+    if level in ("promising", "possible") and not storm_veto:
+        actions = [
+            {"icon": "🪞", "text": "Get low at the water's edge: "
+             "the lower the camera, the more sky the surface "
+             "holds and the cleaner the symmetry."},
+            {"icon": "🎯", "text": "Put the horizon dead centre "
+             "for the mirror shot, then take one off-centre frame "
+             "as insurance — symmetry is striking until it is "
+             "the only shot you brought home."},
+            {"icon": "🌬️", "text": "Shoot in the lulls: watch the "
+             "surface, not the sky, and fire when a gust dies — "
+             "calm arrives in patches a few seconds long."},
+            {"icon": "🧦", "text": "Mind the bank — damp grass and "
+             "mud at the edge are where the best angle and the "
+             "wettest shoes both live."}]
+    if storm_veto and level in ("promising", "possible"):
+        headline = ("🪞 Mirror-water coach stands down tonight — "
+                    "the thunderstorm veto wins; no waterside "
+                    "lingering. " + headline)
+        actions = []
+    return {"level": level, "surface": surface,
+            "headline": headline, "detail": detail,
+            "actions": actions, "rows": rows,
+            "calmest_time": calm["time"],
+            "calmest_effective_kmh": eff, "beaufort": beaufort,
+            "waterside_spot": waterside, "method": method}
+
 def cloud_drift_watch(h, i, az, low, mid, high, score,
                       storm_veto=False):
     """Cloud traffic: where tonight's canvas is coming from, and how
@@ -4809,6 +4949,16 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
     _drift = cloud_drift_watch(h, i, az, low, mid, high, score,
                                storm_veto=storm["veto"])
     _dew = lens_dew_watch(h, i, score, storm_veto=storm["veto"])
+    _mirror = mirror_watch(h, i, score, rain, spot[0],
+                           storm_veto=storm["veto"])
+    if _mirror["level"] == "promising" and not storm["veto"]:
+        step = {"time": sunset[11:16], "icon": "🪞",
+                "text": ("Mirror water — get low at the edge and "
+                         "shoot the doubled sky in the lulls "
+                         f"(calmest ~{_mirror['calmest_time']})")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     _iss = iss_watch(w.get("_iss_tle"), lat, lon, sunset_dt,
                      night_cloud_pct=_meteor.get("night_cloud_pct"),
                      storm_veto=storm["veto"])
@@ -4899,7 +5049,8 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "optical": _optical, "sun_disc": _disc, "planets": _planets,
         "dark_sky": _dark, "moonrise": _moonrise,
         "compass_declination": _decl, "horizon": _horizon,
-        "cloud_drift": _drift, "lens_dew": _dew, "iss": _iss,
+        "cloud_drift": _drift, "lens_dew": _dew, "mirror": _mirror,
+        "iss": _iss,
         "peak_glow": peak, "rainbow": rainbow,
         "camera": camera_coach(score, low, mid, high, vis, a[0], peak),
         "shadow": shadow_coach(d, lat, sunset_dt, az, low, mid, high,
@@ -5126,6 +5277,9 @@ def advice(t):
             and not storm.get("veto"):
         out.append(dw["headline"] + " Microfibre cloth in a dry "
                    "pocket.")
+    mw = t.get("mirror") or {}
+    if mw.get("level") == "promising" and not storm.get("veto"):
+        out.append(mw["headline"])
     rw = t.get("ride_wind")
     if rw and (rw["leave_buffer_minutes"] or (rw["gusts_kmh"] or 0) >= 40):
         out.append("🚲 " + rw["summary"])
@@ -5270,6 +5424,15 @@ def photo_tips(t):
                        f"{dw['worst_time']} — cap on between shots, "
                        f"wipe with microfibre before peak glow, and "
                        f"check the front element, not just the sky.")
+    mw = t.get("mirror") or {}
+    if mw.get("level") in ("promising", "possible") \
+            and t["score"] >= 60 \
+            and not (t.get("storm") or {}).get("veto"):
+        tips.insert(1, f"🪞 Mirror shot: surface should sit "
+                       f"{mw['surface']} (calmest "
+                       f"~{mw['calmest_time']}) — get low at the "
+                       "water's edge, horizon centred, and fire in "
+                       "the lulls between gusts.")
     rb = t.get("rainbow") or {}
     if rb.get("chance_pct", 0) >= 25:
         tips.insert(1, f"🌈 Rainbow watch {rb['check_window']}: turn your "
@@ -5933,6 +6096,9 @@ def calendar_feed(result):
                 + ([f"Lens dew: {d['lens_dew']['headline']}"]
                    if (d.get("lens_dew") or {}).get("level")
                    == "high" else [])
+                + ([f"Mirror water: {d['mirror']['headline']}"]
+                   if (d.get("mirror") or {}).get("level")
+                   == "promising" else [])
                 + [f"F1 phrase: “{d['phrase']['en']}”"])
             add(f"ghc-sunset-{d['date']}",
                 datetime.fromisoformat(d["leave_iso"]),
@@ -6404,6 +6570,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="horizon" id="horizon" aria-live="polite"></div>
 <div class="horizon" id="clouddrift" aria-live="polite"></div>
 <div class="horizon" id="lensdew" aria-live="polite"></div>
+<div class="horizon" id="mirror" aria-live="polite"></div>
 <div class="meteor" id="meteor" aria-live="polite"></div>
 <div class="meteor" id="aurora" aria-live="polite"></div>
 <div class="meteor" id="iss" aria-live="polite"></div>
@@ -6659,7 +6826,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
   `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
-   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
+   🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}${w.mirror&&w.mirror.level==='promising'?' 🪞':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
  $('camera').innerHTML=cam?`<b>📷 Camera coach — settings for tonight's light</b>`+
@@ -6812,6 +6979,12 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `<div class="muted" style="margin-top:4px">${dw.detail}</div>`+
   (dw.actions&&dw.actions.length?`<ul>`+dw.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
   `<div class="muted" style="margin-top:6px">How I judge it: ${dw.method}.</div>`:'';
+ const mw=T.mirror;
+ $('mirror').innerHTML=mw?`<b>🪞 Mirror water — will the lake double the sky?</b>`+
+  `<div style="margin-top:4px">${mw.headline}</div>`+
+  `<div class="muted" style="margin-top:4px">${mw.detail}</div>`+
+  (mw.actions&&mw.actions.length?`<ul>`+mw.actions.map(a=>`<li>${a.icon} ${a.text}</li>`).join('')+`</ul>`:'')+
+  `<div class="muted" style="margin-top:6px">How I judge it: ${mw.method}.</div>`:'';
  const au=T.aurora;
  $('aurora').innerHTML=au?`<b>🌌 Aurora watch — space weather after dark</b>`+
   `<div style="margin-top:4px">${au.headline}</div>`+
@@ -7155,6 +7328,7 @@ async function copyPlan(btn){
   ...(T.fog_frost&&['high','medium'].includes(T.fog_frost.level)?['🌫️ '+T.fog_frost.headline+' '+T.fog_frost.detail+' '+T.fog_frost.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.ground&&['puddles','wet'].includes(T.ground.state)?['💧 '+T.ground.headline+' '+T.ground.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.lens_dew&&['high','medium'].includes(T.lens_dew.level)?[T.lens_dew.headline+' '+T.lens_dew.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
+  ...(T.mirror&&['promising','possible'].includes(T.mirror.level)?[T.mirror.headline+' '+T.mirror.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.meteor&&['promising','possible','upcoming'].includes(T.meteor.level)?['☄️ '+T.meteor.headline+' '+T.meteor.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.aurora&&['promising','possible','watch'].includes(T.aurora.level)?['🌌 '+T.aurora.headline+' '+T.aurora.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
   ...(T.iss&&['promising','possible'].includes(T.iss.level)?['🛰️ '+T.iss.headline+' '+T.iss.actions.map(a=>a.icon+' '+a.text).join(' ')]:[]),
