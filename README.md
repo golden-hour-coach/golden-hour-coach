@@ -22,13 +22,15 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery)
+Endpoints: `/` dashboard · `/api/today` (GET assess — add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml`
 
 ## Box connector
 
 Attach a Box connector in the Fly dashboard and grant it access to this Sprite (by name prefix or labels). The app auto-discovers the gateway via `sprite-env connectors find box`, or set `CONNECTOR_GATEWAY_URL`. Journal entries upload as `golden-hour-YYYY-MM-DD.json`. Without a connector, the journal falls back to local `journal.jsonl`.
 
 ## Recent improvements
+
+- Discoverability: the dashboard now carries schema.org JSON-LD (`WebApplication`, feature list, free offer — no URL or coordinates baked in, so a self-hosted copy describes itself correctly), and a new `/sitemap.xml` lists only the public pages (dashboard, `/llms.txt`, agent card) with the origin rebuilt from a validated Host header — a hostile Host falls back to `localhost` instead of reflecting markup into the XML. `robots.txt` points crawlers at the sitemap while still keeping them off `/api/`, so visitor coordinates can never be indexed; llms.txt and the agent card list the new endpoint too. Verified locally: sitemap/robots shapes, hostile-Host fallback, forwarded-proto handling, JSON-LD parses
 
 - Native share sheet: a 📤 Share plan button sends a short invite (date, score, best window, compass, leave-by, spot) through the device share sheet in one tap, falling back to copying the same invite where the Web Share API is missing and respecting a cancelled sheet instead of writing to the clipboard unasked. The shared link is origin+path only, never the visitor query, so rounded coordinates cannot ride along to the recipient
 - Print field sheet: a 🖨️ button next to Copy plan turns the dashboard into a paper plan for the spot — the agent's call, score, compass, countdown, tonight's timeline, kit checkboxes and stats on white, with the ink-hungry gradient, buttons, location bar, sky preview, deep-dive watches and everything after the stats grid dropped, cards kept whole across page breaks and compass labels darkened for paper. The screen view is untouched

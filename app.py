@@ -6835,6 +6835,9 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta property="og:type" content="website">
 <meta property="og:image" content="/share.svg">
 <meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebApplication","name":"Golden Hour Coach","description":"A personal agent on a Fly Sprite: scores today's sunset 0-100, points your compass, plans the ride, teaches one F1 English commentary phrase, and journals the evening.","applicationCategory":"WeatherApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"featureList":["Sunset score with transparent breakdown","Exact compass direction to face","Bike-reachable viewing spot and leave-by time","7-day sunset forecast","Daily F1 English commentary phrase","Agent journal"]}
+</script>
 <meta name="theme-color" content="#8a2a5b">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Agent guide (llms.txt)">
@@ -8369,6 +8372,7 @@ LLMS_TXT = """# Golden Hour Coach
 - GET /share.svg?day=0..6 - 1200x630 share card for a forecast day.
 - GET /health - {"ok": true, cache_entries, inflight_fetches}.
 - GET /.well-known/agent.json - machine-readable version of this guide.
+- GET /sitemap.xml - the public pages (dashboard, this guide, agent card).
 
 ## Notes
 
@@ -8404,6 +8408,8 @@ AGENT_JSON = {
          "description": "Liveness plus cache load"},
         {"path": "/llms.txt", "method": "GET",
          "description": "Plain-language agent guide"},
+        {"path": "/sitemap.xml", "method": "GET",
+         "description": "Public pages for crawlers (no API, no visitor URLs)"},
     ],
     "privacy": ("Visitor coordinates are used for one forecast only, "
                 "never stored or journalled; the journal records only "
@@ -8427,6 +8433,38 @@ def assess_from_query(query):
         raise ValueError("invalid timezone")
     label = re.sub(r"[^\w \-\.]", "", query.get("label", ["Your location"])[0])[:40] or "Your location"
     return assess(lat, lon, tz_name, label=label)
+
+_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
+
+
+def public_origin(headers):
+    """Absolute origin for sitemap/robots, from the request itself.
+
+    The Host header is visitor-controlled, so it is only echoed back
+    when it looks like a plain hostname[:port]; anything else falls
+    back to localhost rather than reflecting markup into XML/text.
+    No coordinates or query strings ever enter these URLs.
+    """
+    host = (headers.get("Host") or "").strip()
+    if not _HOST_RE.match(host):
+        host = "localhost"
+    proto = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip()
+    if proto not in ("http", "https"):
+        proto = "http" if host.split(":")[0] in ("localhost", "127.0.0.1") else "https"
+    return f"{proto}://{host}"
+
+
+def sitemap_xml(origin):
+    pages = [("/", "daily", "1.0"), ("/llms.txt", "weekly", "0.5"),
+             ("/.well-known/agent.json", "weekly", "0.5")]
+    urls = "".join(
+        f"<url><loc>{origin}{path}</loc><changefreq>{freq}</changefreq>"
+        f"<priority>{pri}</priority></url>"
+        for path, freq, pri in pages)
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            + urls + "</urlset>")
+
 
 class H(BaseHTTPRequestHandler):
     # A client that dribbles its request line forever would otherwise
@@ -8631,7 +8669,9 @@ class H(BaseHTTPRequestHandler):
             elif parsed.path == "/robots.txt":
                 # Keep crawlers off the API: /api/today URLs can carry a
                 # visitor's coordinates, which must never be indexed.
-                self._send("User-agent: *\nAllow: /\nDisallow: /api/\n",
+                self._send("User-agent: *\nAllow: /\nDisallow: /api/\n"
+                           f"Sitemap: {public_origin(self.headers)}"
+                           "/sitemap.xml\n",
                            "text/plain; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=86400"})
             elif parsed.path in ("/icon.svg", "/favicon.ico"):
@@ -8643,6 +8683,13 @@ class H(BaseHTTPRequestHandler):
                 self._send(SW_JS, "text/javascript; charset=utf-8",
                            headers={"Cache-Control": "no-cache",
                                     "Service-Worker-Allowed": "/"})
+            elif parsed.path == "/sitemap.xml":
+                # Public pages only: /api/ stays out (visitor
+                # coordinates must never be indexed), and the origin
+                # is rebuilt from a validated Host header.
+                self._send(sitemap_xml(public_origin(self.headers)),
+                           "application/xml; charset=utf-8",
+                           headers={"Cache-Control": "public, max-age=86400"})
             elif parsed.path == "/llms.txt":
                 self._send(LLMS_TXT, "text/plain; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=3600"})
