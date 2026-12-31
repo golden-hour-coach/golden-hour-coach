@@ -6959,13 +6959,24 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;line-height:1.5;
 background:radial-gradient(900px 520px at 50% -120px,rgba(255,183,3,.28),transparent 62%),linear-gradient(180deg,#120722 0%,#2b0f3f 34%,#5c1d4b 58%,#8f3a36 82%,#b85c2e 100%);background-attachment:fixed}
 .wrap{max-width:1040px;margin:0 auto;padding:30px 22px 52px}
-h1{margin:0;font-size:clamp(34px,6vw,46px);letter-spacing:.3px;line-height:1.12;
-background:linear-gradient(92deg,#fff 4%,#ffe7ad 42%,#ffc24d 76%,#ff8a5c);-webkit-background-clip:text;
-background-clip:text;color:transparent;text-shadow:0 2px 30px rgba(255,150,60,.0)}
-h1 .sun{-webkit-text-fill-color:initial}
-.eyebrow{display:inline-flex;gap:7px;align-items:center;font-size:12.5px;font-weight:750;letter-spacing:.14em;
-text-transform:uppercase;background:rgba(0,0,0,.28);border:1px solid rgba(255,209,102,.55);color:#ffd166;
-border-radius:99px;padding:5px 13px;margin-bottom:12px}
+/* Dusk instrument panel: a serif display face (no webfont to download),
+   solid warm-white type instead of gradient text, and one memorable
+   motif — the horizon line the whole page is about. */
+h1,.verdict,.call .head,.card h3,.phrase{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+h1{margin:0;font-size:clamp(36px,6vw,52px);font-weight:700;letter-spacing:-.01em;line-height:1.08;
+color:#fff7e8;text-wrap:balance}
+.eyebrow{display:inline-flex;gap:7px;align-items:center;font-size:13px;font-weight:650;
+background:rgba(0,0,0,.28);border:1px solid rgba(255,209,102,.55);color:#ffd166;
+border-radius:99px;padding:5px 13px;margin-bottom:14px}
+.horizon-rule{position:relative;height:26px;margin:2px 0 6px}
+.horizon-rule:before{content:"";position:absolute;left:0;right:0;bottom:6px;height:1px;
+background:linear-gradient(90deg,transparent,rgba(255,209,102,.75) 18%,rgba(255,138,92,.9) 50%,rgba(255,209,102,.75) 82%,transparent)}
+.horizon-rule i{position:absolute;left:50%;bottom:6px;width:34px;height:17px;transform:translateX(-50%);
+border-radius:34px 34px 0 0;background:radial-gradient(circle at 50% 100%,#fffbe8 0%,#ffd166 58%,rgba(255,138,92,.85) 100%);
+box-shadow:0 -6px 26px 6px rgba(255,170,70,.45)}
+::selection{background:#ffd166;color:#5b2140}
+button,.day,.swatch{-webkit-tap-highlight-color:transparent}
+button:active{transform:scale(.98)}
 .eyebrow i{width:7px;height:7px;border-radius:50%;background:#7bf1a8;box-shadow:0 0 9px #7bf1a8;animation:pulse 2.2s infinite}
 @keyframes pulse{50%{opacity:.35}}
 .sub{opacity:.94;margin:10px 0 18px;font-size:17px;max-width:820px}
@@ -6984,7 +6995,7 @@ box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
 .gauge svg{transform:rotate(-90deg)}
 .gauge .num{position:absolute;inset:0;display:grid;place-items:center;font-size:52px;font-weight:800;text-shadow:0 3px 22px rgba(255,160,60,.55)}
 .gauge .num small{font-size:16px;opacity:.8}
-.verdict{font-size:26px;font-weight:700}.muted{opacity:.85}
+.verdict{font-size:26px;font-weight:700}.muted{opacity:.94}
 .big{font-size:20px;font-weight:650}
 .count{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums}
 .peakglow{margin-top:12px;text-align:left}
@@ -7072,10 +7083,16 @@ border-color:rgba(255,209,102,.55)}
 .calldecision{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center;
 background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.24);border-radius:16px;padding:16px 12px}
 .callscore{font-size:46px;line-height:1;font-weight:850;font-variant-numeric:tabular-nums;color:#ffd166;text-shadow:0 3px 22px rgba(255,160,60,.45)}
-.callscore small{font-size:17px;opacity:.82}.calldate{font-size:13px;opacity:.88}
+.callscore small{font-size:17px;opacity:.9}.calldate{font-size:13px;opacity:.95}.callplace{font-size:13px;font-weight:700;color:#ffd166}
 .callfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
 .callfact{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.20);border-radius:14px;padding:9px 11px;min-width:0}
 .callfact span{display:block;font-size:12px;opacity:.82}.callfact b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Phones: memory/self-audit lines wrap to many lines in the narrow call
+   column and push the decision down — the journal card carries the same
+   memory, so the call card keeps only the decision on small screens. */
+@media(max-width:640px){#memory,#selfaudit{display:none}#evolution{min-height:168px!important}}
+@keyframes shimmer{50%{opacity:.45}}
+#callcard.loading .pill,#callcard.loading .callscore,#callcard.loading .callfact b{animation:shimmer 1.4s ease-in-out infinite}
 .pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
 background:#ffd166;color:#5b2140;white-space:nowrap}
 .pill.maybe{background:rgba(255,255,255,.85)}
@@ -7157,7 +7174,7 @@ body.focus #darksky,body.focus #moonrise,body.focus #declination,body.focus #hor
 body.focus #clouddrift,body.focus #lensdew,body.focus #smokehaze,body.focus #mirror,
 body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{display:none!important}
 @media (prefers-reduced-motion:reduce){
- .sun,.eyebrow i{animation:none}
+ .sun,.eyebrow i,#callcard.loading .pill,#callcard.loading .callscore,#callcard.loading .callfact b{animation:none}
  button:hover,.swatch:hover{transform:none}
  *{transition:none!important;scroll-behavior:auto!important}
 }
@@ -7169,7 +7186,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  @page{margin:12mm}
  body{background:#fff;color:#111;min-height:0}
  .wrap{max-width:none;padding:0}
- .loc,.loop,.eyebrow,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ .loc,.loop,.eyebrow,.horizon-rule,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
  #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
  #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
  #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
@@ -7183,6 +7200,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  .bar{background:#ddd}
  .plan li,.whatif li{border-bottom-color:#ccc}
  .pill{border:2px solid #111}
+ #evolution,#memory,#selfaudit{min-height:0!important}
  .hero svg text{fill:#111}
  .kititem em{color:#111}
  .peakbars{border-bottom-color:#999}
@@ -7190,21 +7208,22 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 }
 </style>
 <div class="wrap">
-<div class="eyebrow"><i></i> Autonomous agent · living on a Fly Sprite</div>
-<h1><span class="sun">🌇</span> Golden Hour Coach</h1>
-<p class="sub">Every day, with no human in the loop, this agent scores tonight's sunset,
-points your compass, plans the ride, teaches one F1 phrase — and journals the evening to Box
-through a Sprites connector. The Sprite never holds the Box token.</p>
-<div class="card call" id="callcard" style="display:none">
- <div class="calldecision"><div class="pill" id="decision"></div>
+<div class="eyebrow"><i></i> Autonomous agent, living on a Fly Sprite</div>
+<h1>Golden Hour Coach</h1>
+<div class="horizon-rule" aria-hidden="true"><i></i></div>
+<p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
+whether it's worth going out, which way to face and when to leave — then writes the evening
+into its journal. No human in the loop.</p>
+<div class="card call loading" id="callcard" aria-live="polite">
+ <div class="calldecision"><div class="pill maybe" id="decision">···</div>
  <div class="callscore" id="callscore">—<small>/100</small></div>
- <div class="calldate" id="calldate">Tonight</div></div>
+ <div class="calldate" id="calldate">Tonight</div><div class="callplace" id="callplace">📍 Demo location</div></div>
  <div style="min-width:0"><div class="muted" style="font-size:13px">🤖 The agent's call for today</div>
- <div class="head" id="callhead"></div><div class="muted" id="calldetail"></div>
- <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"></div>
- <div class="muted" id="memory" style="margin-top:6px"></div>
- <div class="evolution" id="evolution" style="display:none"></div>
- <div class="muted" id="selfaudit" style="margin-top:8px"></div></div>
+ <div class="head" id="callhead">Reading tonight's sky…</div><div class="muted" id="calldetail">Layered cloud, visibility and air data are being read now — scored the same transparent way the agent scores every evening at 12:30, then checked again before sunset.</div>
+ <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"><div class="callfact"><span>Sunset</span><b>—</b></div><div class="callfact"><span>Leave by</span><b>—</b></div><div class="callfact"><span>Face</span><b>—</b></div><div class="callfact"><span>Best window</span><b>—</b></div></div>
+ <div class="muted" id="memory" style="margin-top:6px;min-height:3em"></div>
+ <div class="evolution" id="evolution" style="min-height:140px"></div>
+ <div class="muted" id="selfaudit" style="margin-top:8px;min-height:4.5em"></div></div>
 </div>
 
 <div class="loop" aria-label="How the agent runs itself">
@@ -7394,7 +7413,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <div class="hist" id="hist">…</div>
 <p><button id="savebtn" onclick="save()">Score now &amp; save journal</button> <span class="muted" id="saved"></span></p></div>
 
-<p class="muted">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
+<p class="muted" style="background:rgba(24,10,42,.45);border-radius:14px;padding:10px 14px">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
 <a href="/briefing.txt">plain-text briefing</a> · <a href="/llms.txt">agent guide</a> ·
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
 </div>
@@ -7824,6 +7843,7 @@ function readSnapshot(){
 function staleAge(ms){const m=Math.max(1,Math.round(ms/60000));
  return m<60?m+' min':Math.floor(m/60)+'h '+(m%60)+'m'}
 async function load(){
+ $('callcard').classList.add('loading');
  $('locstatus').textContent='Loading…';
  try{
   const j=await (await fetch('/api/today'+LOC)).json();
@@ -7833,7 +7853,11 @@ async function load(){
  }catch(e){
   const s=readSnapshot();
   if(s){applyData(s.j,s);return;}
+  $('callcard').classList.remove('loading');
   $('locstatus').textContent='';
+  $('decision').textContent='—';$('decision').className='pill skip';
+  $('callhead').textContent="Tonight's sky is unreachable right now";
+  $('calldetail').textContent='No saved forecast on this device either — the agent retries automatically when you are back online.';
   $('verdict').textContent='⚠️ Weather data is taking a break';
   $('meta').innerHTML='The agent will retry automatically when you are back online. <button onclick="load()">Retry now</button>';
  }
@@ -7842,6 +7866,7 @@ window.addEventListener('online',()=>load());
 function applyData(j,stale){
   WEEK=j.week; BEST=j.best_day; VISITOR=j.location&&j.location.mode==='visitor';
   if(j.agent_call){const c=j.agent_call;
+   $('callcard').classList.remove('loading');
    $('callcard').style.display='grid';
    $('decision').textContent=c.decision;
    $('decision').className='pill'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
@@ -7850,6 +7875,7 @@ function applyData(j,stale){
    const t=j.today;
    $('callscore').innerHTML=t.score+'<small>/100</small>';
    $('calldate').textContent=t.date+' · '+t.verdict;
+   $('callplace').textContent='📍 '+(j.location?j.location.label:'Demo location');
    const face=t.compass_degrees+'° '+t.compass;
    const facts=(c.decision==='SKIP'&&c.better_day)?
     [['Sunset',t.sunset],['Face',face],
