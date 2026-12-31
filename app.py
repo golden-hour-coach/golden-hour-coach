@@ -7511,13 +7511,16 @@ overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .secnav a{flex:none;color:#ffe9c4;text-decoration:none;font-size:13.5px;font-weight:650;
 padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
 .secnav a.on{background:#ffd166;color:#5b2140}
+.navstatus{margin-left:auto;flex:none;font-size:12.5px;color:#e8d9c8;opacity:.85;padding-right:10px;white-space:nowrap}
+.navstatus b{color:#ffd166;font-weight:700}
+@media(max-width:640px){.navstatus{display:none}}
 .secnav a:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media(hover:hover){.secnav a:not(.on):hover{background:rgba(255,209,102,.22)}}
 .card{scroll-margin-top:74px}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.secnav a{padding:6px 8px;font-size:12px}.wrap{padding:22px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px}}
+@media(max-width:640px){.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:18px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
@@ -7621,8 +7624,10 @@ background:linear-gradient(135deg,rgba(255,209,102,.20),rgba(24,10,42,.66) 46%,r
 border-color:rgba(255,209,102,.55)}
 .calldecision{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;text-align:center;
 background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.24);border-radius:16px;padding:16px 12px}
+.callscore.maybe{color:#ffe9c4;text-shadow:0 3px 18px rgba(255,220,170,.35)}
+.callscore.skip{color:#c9b3d9;text-shadow:none}
 .callscore{font-size:46px;line-height:1;font-weight:850;font-variant-numeric:tabular-nums;color:#ffd166;text-shadow:0 3px 22px rgba(255,160,60,.45)}
-.calllabel{font-size:13px;color:#e8d9c8;display:flex;align-items:center;gap:7px}.calllabel::before{content:"";width:7px;height:7px;border-radius:50%;background:#ffd166;box-shadow:0 0 8px rgba(255,209,102,.8);flex:none}.callscore small{font-size:17px;opacity:.9}.calldate{font-size:13px;opacity:.95}.callplace{font-size:13px;font-weight:700;color:#ffd166}
+.calllabel{font-size:13px;color:#e8d9c8;display:flex;align-items:center;gap:7px}.calllabel::before{content:"";width:7px;height:7px;border-radius:50%;background:#ffd166;box-shadow:0 0 8px rgba(255,209,102,.8);flex:none}.callscore small{font-size:17px;opacity:.9}.calldate{font-size:13px;opacity:.95;text-wrap:balance;line-height:1.4}.callplace{font-size:13px;font-weight:700;color:#ffd166}
 /* Score scale: where tonight sits against the SKIP/MAYBE/GO thresholds
    (40/60), so a bare 63 reads as "just inside GO", not just a number. */
 .callscale{width:100%;margin-top:8px}
@@ -7672,6 +7677,20 @@ font-size:11px;white-space:nowrap;color:#ffe3a3;font-variant-numeric:tabular-num
    column and push the decision down — the journal card carries the same
    memory, so the call card keeps only the decision on small screens. */
 @media(max-width:640px){#memory,#selfaudit{display:none}#evolution{min-height:168px!important}}
+/* No-data state: the reserved memory/evolution/self-audit lines keep the
+   card from jumping while loading, but when the forecast is unreachable
+   they would leave a tall hollow card as the first screen. Collapse
+   them, dim the empty horizon track and scale, and offer a retry in
+   place — an honest small card beats a big empty one. */
+#callcard.nodata #memory,#callcard.nodata #evolution,#callcard.nodata #selfaudit{display:none}
+#callcard.nodata .calltl{min-height:0}
+#callcard.nodata .tl-track{opacity:.35;filter:saturate(.35)}
+#callcard.nodata .cs-bar{opacity:.45}
+#callcard.nodata .callscore{font-size:34px;opacity:.75}
+.retrybtn{margin-left:8px;padding:4px 14px;border-radius:99px;border:1px solid rgba(255,209,102,.7);
+background:rgba(255,209,102,.16);color:#ffd166;font:inherit;font-size:13px;font-weight:700;cursor:pointer;
+-webkit-tap-highlight-color:transparent}
+@media(hover:hover){.retrybtn:hover{background:rgba(255,209,102,.3)}}
 @keyframes shimmer{50%{opacity:.45}}
 #callcard.loading .pill,#callcard.loading .callscore,#callcard.loading .callfact b{animation:shimmer 1.4s ease-in-out infinite}
 .pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
@@ -7679,7 +7698,8 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 .pill.maybe{background:rgba(255,255,255,.85)}
 .pill.skip{background:rgba(0,0,0,.4);color:#fff}
 .call .head{font-size:19px;font-weight:700}
-.evolution{margin-top:12px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
+#memory,#selfaudit{font-size:13.5px;line-height:1.55;opacity:.9}
+.evolution{font-size:14px;margin-top:12px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
 .evo-track{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:8px}
 .evo-point{background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.28);
 border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-nums}
@@ -7688,10 +7708,10 @@ border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-
    full height of the text column, leaving a tall empty slab with the
    score stranded at the bottom and the fact boxes too narrow for the
    best-window times. Decision becomes a horizontal strip on top. */
-@media(max-width:640px){.call{grid-template-columns:1fr;gap:14px;padding:16px}
-.calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:5px;padding:14px 12px}
+@media(max-width:640px){.call{grid-template-columns:1fr;gap:11px;padding:14px}
+.calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:4px;padding:11px 12px}
 .calldate,.callplace,.callscale{flex-basis:100%}
-.callscore{font-size:38px}.call .head{font-size:18px}
+.callscore{font-size:34px}.call .head{font-size:18px}
 .callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px}
 .tl-label{font-size:10.5px}.tl-head{font-size:12px}
 .pill{font-size:18px;padding:8px 16px}}
@@ -7809,7 +7829,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
 <nav class="secnav" aria-label="Page sections">
- <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a>
+ <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a><span class="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
 <div class="card call loading" id="callcard" aria-live="polite">
  <div class="calldecision"><div class="pill maybe" id="decision">···</div>
@@ -8445,6 +8465,7 @@ function staleAge(ms){const m=Math.max(1,Math.round(ms/60000));
  return m<60?m+' min':Math.floor(m/60)+'h '+(m%60)+'m'}
 async function load(){
  $('callcard').classList.add('loading');
+ $('callcard').classList.remove('nodata');
  $('locstatus').textContent='Loading…';
  try{
   const j=await (await fetch('/api/today'+LOC)).json();
@@ -8455,12 +8476,15 @@ async function load(){
   const s=readSnapshot();
   if(s){applyData(s.j,s);return;}
   $('callcard').classList.remove('loading');
+  $('callcard').classList.add('nodata');
   $('locstatus').textContent='';
   $('decision').textContent='—';$('decision').className='pill skip';
+  $('callscore').className='callscore skip';
   $('callmarker').style.opacity='0';
   $('tl-now').textContent='unreachable right now';
   $('callhead').textContent="Tonight's sky is unreachable right now";
-  $('calldetail').textContent='No saved forecast on this device either — the agent retries automatically when you are back online.';
+  $('calldetail').innerHTML='No saved forecast on this device either — the agent retries automatically when you are back online.'+
+   '<button class="retrybtn" onclick="load()">Retry now</button>';
   $('verdict').textContent='⚠️ Weather data is taking a break';
   $('meta').innerHTML='The agent will retry automatically when you are back online. <button onclick="load()">Retry now</button>';
  }
@@ -8487,8 +8511,8 @@ function renderCallTimeline(t,decision,tz){
  const hm=x=>t.best_window.split('–')[x];
  let h=`<div class="tl-band" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
  const labels=skip
-  ?[[bs,'Window opens',hm(0),'first'],[ss,'Sunset',t.sunset,''],[be,'Window ends',hm(1),'last']]
-  :[[leave,'Leave',t.leave_by,'first'],[bs,'Window opens',hm(0),''],
+  ?[[bs,'Opens',hm(0),'first'],[ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']]
+  :[[leave,'Leave',t.leave_by,'first'],[bs,'Opens',hm(0),''],
     [ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']];
  labels.forEach(L=>{h+=`<div class="tl-tick" style="left:${pct(L[0])}%"></div>`+
   `<div class="tl-label ${L[3]}" style="left:${pct(L[0])}%">${L[1]}<b>${L[2]}</b></div>`});
@@ -8528,6 +8552,7 @@ function applyData(j,stale){
    $('callhead').textContent=c.headline;
    $('calldetail').textContent=c.detail;
    const t=j.today;
+   $('callscore').className='callscore'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
    $('callscore').innerHTML=t.score+'<small>/100</small>';
    const cm=$('callmarker');cm.style.left=Math.max(0,Math.min(100,t.score))+'%';cm.style.opacity='1';
    $('calldate').textContent=fmtDay(t.date)+' · '+t.verdict;
