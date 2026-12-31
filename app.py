@@ -51,7 +51,37 @@ PHRASES = [
 
 _caches = {}  # (lat, lon, tz_name) -> {"at": ts, "data": (weather, aqi)}
 _inflight = {}  # key -> {"event", "result", "error"} single-flight fetches
+_fetch_starts = []  # timestamps of fresh upstream fetches (budget window)
+FETCH_BUDGET_PER_MIN = 30  # new places/min; cached places never count
+# Connection budget: the Sprite is tiny, so concurrent request handling
+# is capped — a burst (or a pile of slow clients) queues briefly, then
+# gets an honest 503 instead of spawning unbounded threads and eating
+# the memory the daily agent needs. /health bypasses the cap so the
+# agent's own liveness check can never be starved by visitor traffic.
+MAX_CONCURRENT_REQUESTS = 32
+_request_slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
+_active_requests = 0
+_STARTED_AT = time.time()
+# Request-shape budget: legitimate URLs here are a path plus a few
+# short params, and the one POST carries no body at all, so anything
+# far beyond that is a scanner or a mistake — refuse it before it
+# costs parsing, memory or a journal write.
+MAX_URL_LENGTH = 2048
+MAX_POST_BODY_BYTES = 4096
+# Keep-alive budget: HTTP/1.1 lets one connection carry the page, the
+# forecast and the history instead of paying a fresh connection (and,
+# through the Sprite proxy, a fresh TLS handshake) for each — but a
+# connection is not a lease forever, so it is recycled after this
+# many requests and idle ones still die on the handler timeout.
+MAX_REQUESTS_PER_CONNECTION = 100
+
+class UpstreamBusy(Exception):
+    """Fresh-fetch budget exhausted; retry_after seconds until a slot."""
+    def __init__(self, retry_after):
+        super().__init__("too many new places right now — try again shortly")
+        self.retry_after = max(1, int(retry_after) + 1)
 _lock = threading.Lock()
+_journal_lock = threading.Lock()  # serialises journal appends + Box uploads
 _TZ_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*$")
 
 def _get(url, timeout=20):
@@ -107,6 +137,34 @@ def fetch_all(lat=LAT, lon=LON, tz_name=TZ_NAME):
         if flight["result"] is not None:
             return flight["result"]
         raise flight["error"]
+    # Upstream budget: anyone can ask for any coordinates, so without a
+    # cap a script cycling through towns could burn the free forecast
+    # quota (and the Sprite's bandwidth) in minutes. Fresh fetches for
+    # new places are budgeted per minute; cached places, stale data and
+    # the agent's own home place (one key, cached hourly) never count,
+    # so the daily journal can never be starved by visitor traffic.
+    home_key = (round(LAT, 2), round(LON, 2), TZ_NAME)
+    with _lock:
+        now_ts = time.time()
+        _fetch_starts[:] = [t for t in _fetch_starts if now_ts - t < 60]
+        busy_for = None
+        if key != home_key:
+            if len(_fetch_starts) >= FETCH_BUDGET_PER_MIN:
+                busy_for = 60 - (now_ts - _fetch_starts[0])
+            else:
+                _fetch_starts.append(now_ts)
+    if busy_for is not None:
+        err = UpstreamBusy(busy_for)
+        with _lock:
+            _inflight.pop(key, None)
+            if entry:  # stale beats an error for a place we know
+                flight["result"] = entry["data"] + (entry["at"],)
+            else:
+                flight["error"] = err
+            flight["event"].set()
+        if entry:
+            return flight["result"]
+        raise err
     try:
         data = _fetch_fresh(key[0], key[1], tz_name)
     except Exception as e:
@@ -6625,16 +6683,39 @@ def _box_upload(gw, name, content):
         raise
 
 def save_journal(entry, source="manual"):
-    entry = dict(entry, saved_by=source,
-                 saved_at=datetime.now(TZ).isoformat(timespec="seconds"))
-    with open(JOURNAL, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    gw = _gateway()
-    if gw:
-        name = f"golden-hour-{entry['date']}.json"
-        status = _box_upload(gw, name, json.dumps(entry, ensure_ascii=False, indent=2).encode())
-        return {"saved_via": "box-connector", "status": status, "file": name}
-    return {"saved_via": "local"}
+    # The save button is public, so guard the journal (and the Box
+    # upload behind it) against spam: a manual re-save of the same
+    # day's same score within 30 minutes is a no-op that reports
+    # itself honestly instead of appending another copy. The daily
+    # agent's own saves always go through — refreshing the record
+    # is its job. The lock keeps concurrent saves from interleaving
+    # appends or racing two uploads of the same file.
+    with _journal_lock:
+        if source == "manual":
+            rows = _journal_rows()
+            if rows:
+                last = rows[-1]
+                try:
+                    age = (datetime.now(TZ) - datetime.fromisoformat(
+                        last.get("saved_at", ""))).total_seconds()
+                except (ValueError, TypeError):
+                    age = None
+                if (age is not None and 0 <= age < 1800
+                        and last.get("date") == entry.get("date")
+                        and last.get("score") == entry.get("score")):
+                    return {"saved_via": "already saved — deduped",
+                            "deduped": True,
+                            "file": f"golden-hour-{entry['date']}.json"}
+        entry = dict(entry, saved_by=source,
+                     saved_at=datetime.now(TZ).isoformat(timespec="seconds"))
+        with open(JOURNAL, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        gw = _gateway()
+        if gw:
+            name = f"golden-hour-{entry['date']}.json"
+            status = _box_upload(gw, name, json.dumps(entry, ensure_ascii=False, indent=2).encode())
+            return {"saved_via": "box-connector", "status": status, "file": name}
+        return {"saved_via": "local"}
 
 def _journal_rows():
     """Every journal row in file order, malformed lines skipped."""
@@ -6941,6 +7022,33 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  button:hover,.swatch:hover{transform:none}
  *{transition:none!important;scroll-behavior:auto!important}
 }
+/* Print field sheet: one tap turns the dashboard into a paper plan you can
+   take to the spot — call, score, compass, countdown, timeline, kit
+   checkboxes and stats on white, no ink-hungry gradient, no buttons, no
+   deep-dive watches, nothing after the stats grid. */
+@media print{
+ @page{margin:12mm}
+ body{background:#fff;color:#111;min-height:0}
+ .wrap{max-width:none;padding:0}
+ .loc,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
+ #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
+ #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
+ #remindStatus,#wakeStatus,#feedStatus,.sky,.palette,#paletteNote{display:none!important}
+ .card{background:#fff;border:1px solid #999;box-shadow:none;backdrop-filter:none;
+  border-radius:14px;padding:14px 16px;margin:10px 0;break-inside:avoid}
+ .muted{color:#333;opacity:1}
+ a{color:#111}
+ .stat,.kititem,.budgetdetail,.contingency,.camera,.rainbow,.nowphase,.trigger{
+  background:#f2f2f2;border-color:#bbb}
+ .bar{background:#ddd}
+ .plan li,.whatif li{border-bottom-color:#ccc}
+ .pill{border:2px solid #111}
+ .hero svg text{fill:#111}
+ .kititem em{color:#111}
+ .peakbars{border-bottom-color:#999}
+ .cloudhour .cols{border-bottom-color:#999}
+}
 </style>
 <div class="wrap">
 <h1><span class="sun">🌇</span> Golden Hour Coach</h1>
@@ -7057,6 +7165,7 @@ plans the ride, teaches one F1 phrase, and journals it all to Box via a Sprites 
 <div class="meteor" id="iss" aria-live="polite"></div>
 <div class="planets" id="firststars" aria-live="polite"></div>
 <button onclick="copyPlan(this)">📋 Copy plan</button>
+<button title="Print a paper field sheet: call, score, compass, timeline and kit checklist on white" onclick="window.print()">🖨️ Print field sheet</button>
 <button onclick="downloadIcs(this)">🗓️ Add to calendar (.ics)</button>
 <button onclick="subscribeFeed(this)">📆 Subscribe — GO evenings only</button>
 <button onclick="downloadShare(this)">🎴 Share card (.svg)</button>
@@ -8293,6 +8402,117 @@ def assess_from_query(query):
     return assess(lat, lon, tz_name, label=label)
 
 class H(BaseHTTPRequestHandler):
+    # A client that dribbles its request line forever would otherwise
+    # hold a handler thread (and a concurrency slot) indefinitely.
+    timeout = 20
+    # Every response carries an explicit Content-Length (304s are
+    # bodyless by definition), so HTTP/1.1 keep-alive is safe: the
+    # page, /api/today and /api/history share one connection instead
+    # of three. Anything that leaves an unread request body behind
+    # sets close_connection, and _send says so on the wire.
+    protocol_version = "HTTP/1.1"
+    _conn_requests = 0
+
+    def version_string(self):
+        # Name the agent, not the runtime: the stdlib default
+        # advertises the exact Python version to every scanner.
+        return "GoldenHourCoach"
+
+    def send_error(self, code, message=None, explain=None):
+        # Malformed requests (bad request line, oversized headers)
+        # used to get the stdlib HTML error page with no security
+        # headers. Answer in the same JSON shape as everything else.
+        # Written by hand, not via _send: on a parse failure
+        # self.headers may not exist yet.
+        body = json.dumps(
+            {"error": message or self.responses.get(code, ("error",))[0]}
+        ).encode()
+        self.close_connection = True
+        # A garbage request line leaves request_version at the
+        # HTTP/0.9 default, which silently suppresses the status
+        # line and headers — force a real HTTP/1.1 error response.
+        self.request_version = "HTTP/1.1"
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if getattr(self, "command", None) != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _drain_request_body(self, include_post=False):
+        """Consume a small declared body so keep-alive stays in sync.
+
+        GET/HEAD bodies are meaningless here, but left unread they
+        would be parsed as the next request line. Chunked, invalid
+        or oversized bodies are not drained — the connection closes
+        after this response instead, which _send announces. POST
+        keeps its own stricter handling in _post_impl.
+        """
+        if self.command == "POST" and not include_post:
+            return
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_POST_BODY_BYTES:
+            self.close_connection = True
+        elif length:
+            self.rfile.read(length)
+
+    def _guarded(self, handler):
+        """Run handler under the concurrency cap (health exempt)."""
+        global _active_requests
+        self._conn_requests += 1
+        if self._conn_requests >= MAX_REQUESTS_PER_CONNECTION:
+            self.close_connection = True  # recycle; _send announces it
+        self._drain_request_body()
+        if len(self.path) > MAX_URL_LENGTH:
+            self.close_connection = True
+            self._send({"error": "url too long"}, status=414,
+                       headers={"Cache-Control": "no-store"})
+            return
+        if urllib.parse.urlparse(self.path).path == "/health":
+            handler()
+            return
+        if not _request_slots.acquire(timeout=10):
+            self.close_connection = True  # body may be unread (POST)
+            self._send({"error": "busy — too many visitors right now, "
+                                 "try again in a few seconds",
+                        "retry_after_seconds": 5},
+                       status=503,
+                       headers={"Retry-After": "5",
+                                "Cache-Control": "no-store"})
+            return
+        with _lock:
+            _active_requests += 1
+        try:
+            handler()
+        finally:
+            with _lock:
+                _active_requests -= 1
+            _request_slots.release()
+
+    def _method_not_allowed(self):
+        self.close_connection = True  # a PUT body would poison keep-alive
+        self._send({"error": "method not allowed"},
+                   status=405,
+                   headers={"Allow": "GET, HEAD, POST",
+                            "Cache-Control": "no-store"})
+
+    # Unsupported verbs get the same JSON + security headers as every
+    # other response, not BaseHTTPRequestHandler's default HTML 501.
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _method_not_allowed
+
     def _send(self, body, ct="application/json", status=200, headers=None):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode()
@@ -8319,6 +8539,9 @@ class H(BaseHTTPRequestHandler):
         headers.setdefault(
             "Permissions-Policy",
             "geolocation=(self), camera=(), microphone=(), payment=()")
+        if self.close_connection:
+            # HTTP/1.1 clients assume keep-alive unless told otherwise.
+            headers.setdefault("Connection", "close")
         if (status == 200 and len(body) > 1024
                 and "gzip" in (self.headers.get("Accept-Encoding")
                                or "")):
@@ -8345,18 +8568,35 @@ class H(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # visitor closed the tab mid-download; not an error
 
     def do_HEAD(self):
-        self.do_GET()
+        self._guarded(self._get_impl)
 
     def do_GET(self):
+        self._guarded(self._get_impl)
+
+    def _get_impl(self):
         parsed = urllib.parse.urlparse(self.path)
         try:
             if parsed.path == "/health":
                 with _lock:
+                    now_ts = time.time()
                     stats = {"cache_entries": len(_caches),
-                             "inflight_fetches": len(_inflight)}
+                             "inflight_fetches": len(_inflight),
+                             "fresh_fetches_last_min": sum(
+                                 1 for t in _fetch_starts
+                                 if now_ts - t < 60),
+                             "fresh_fetch_budget_per_min":
+                                 FETCH_BUDGET_PER_MIN,
+                             "active_requests": _active_requests,
+                             "max_concurrent_requests":
+                                 MAX_CONCURRENT_REQUESTS,
+                             "uptime_seconds":
+                                 int(time.time() - _STARTED_AT)}
                 self._send({"ok": True, **stats})
             elif parsed.path == "/manifest.webmanifest":
                 self._send(MANIFEST, "application/manifest+json",
@@ -8425,23 +8665,78 @@ class H(BaseHTTPRequestHandler):
                            headers={"Cache-Control": "no-cache"})
             else:
                 self._send({"error": "not found"}, status=404)
+        except UpstreamBusy as e:
+            self._send({"error": str(e),
+                        "retry_after_seconds": e.retry_after},
+                       status=429,
+                       headers={"Retry-After": str(e.retry_after),
+                                "Cache-Control": "no-store"})
         except ValueError as e:
             self._send({"error": str(e)}, status=400)
         except Exception as e:
             self._send({"error": str(e)}, status=500)
 
     def do_POST(self):
-        # Journal always records the agent's home location, never a visitor's.
+        self._guarded(self._post_impl)
+
+    def _post_impl(self):
+        # Only /api/today accepts POST; anything else is a real 404,
+        # not a journal write. Journal always records the agent's
+        # home location, never a visitor's.
+        if urllib.parse.urlparse(self.path).path != "/api/today":
+            # Drain (or close) so an unread body cannot poison the
+            # next request on a kept-alive connection.
+            self._drain_request_body(include_post=True)
+            self._send({"error": "not found"}, status=404)
+            return
+        # The save button sends no body; a declared body is drained
+        # (small) or refused (large) BEFORE any forecast or journal
+        # write, so the write path can never be used to park a
+        # handler on an endless upload. Chunked bodies are not
+        # supported by this endpoint at all.
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            self._send({"error": "chunked request bodies not supported"},
+                       status=411, headers={"Cache-Control": "no-store"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            self.close_connection = True
+            self._send({"error": "invalid content-length"}, status=400,
+                       headers={"Cache-Control": "no-store"})
+            return
+        if length > MAX_POST_BODY_BYTES:
+            self.close_connection = True
+            self._send({"error": "request body too large"}, status=413,
+                       headers={"Cache-Control": "no-store"})
+            return
+        if length:
+            self.rfile.read(length)  # ignored, but consumed honestly
         try:
             result = assess()
             result["journal"] = save_journal(result["today"])
             self._send(result)
+        except UpstreamBusy as e:
+            self._send({"error": str(e),
+                        "retry_after_seconds": e.retry_after},
+                       status=429,
+                       headers={"Retry-After": str(e.retry_after),
+                                "Cache-Control": "no-store"})
         except Exception as e:
             self._send({"error": str(e)}, status=500)
 
     def log_message(self, *a):
         pass
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True        # a stuck handler never blocks shutdown
+    request_queue_size = 64      # absorb bursts instead of refusing
+    allow_reuse_address = True   # restart after deploy without TIME_WAIT
+
+
 if __name__ == "__main__":
     threading.Thread(target=daily_agent, daemon=True).start()
-    ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
+    _Server(("0.0.0.0", int(os.environ.get("PORT", "8080"))), H).serve_forever()
