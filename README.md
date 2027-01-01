@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Dawn patrol rolls with the rest of the page: after tonight's
+  window closed it still compared tonight's gone sunset against
+  tomorrow's sunrise (e.g. "dawn edges it" at 32 vs 40 while
+  tomorrow evening was GO). The pairing now rolls to the decision
+  actually left — tomorrow's sunrise vs tomorrow's sunset, alarm
+  or sleep in — with row labels and subtitle following. Verified
+  with synthetic rolled/ahead/missing-window cases and on the
+  live API after deploy.
 - Week picks stop naming evenings already gone: the call card,
   briefing, JSON call and share card already rolled to tomorrow
   after tonight's window closed, but the week planner, `best_day`

@@ -6507,9 +6507,55 @@ def dawn_patrol(days):
     set an alarm for sunrise, do both, or sleep through both. Tomorrow's
     sunrise is scored with the same formula as tonight's sunset, so the
     comparison is like-for-like — no extra API call, the hourly data for
-    tomorrow morning is already in the 7-day forecast."""
+    tomorrow morning is already in the 7-day forecast. Once tonight's
+    window has closed the decision left is tomorrow's: set an alarm for
+    dawn or wait for tomorrow evening — so the pairing rolls to those
+    two skies instead of arguing with a sunset already gone, matching
+    the call card, briefing and share card."""
     tonight = days[0]
     dawn = days[1]["dawn"] if len(days) > 1 else tonight["dawn"]
+    if len(days) > 1 and _upcoming_days(days)[0] is not tonight:
+        evening, ts, ds = days[1], days[1]["score"], dawn["score"]
+        if ts >= 60 and ds >= 60:
+            verdict = "BOTH"
+            headline = "A double-header tomorrow: sunrise and sunset both deliver."
+            detail = (f"Sunrise {dawn['sunrise']} scores {ds}/100 (alarm "
+                      f"{dawn['alarm']}); sunset {evening['sunset']} scores "
+                      f"{ts}/100. Both earn the trip.")
+        elif ds >= 60 and ds > ts:
+            verdict = "ALARM"
+            headline = "Set the alarm — tomorrow's sunrise beats tomorrow evening."
+            detail = (f"Sunrise {dawn['sunrise']} scores {ds}/100 against "
+                      f"evening's {ts}/100. Alarm {dawn['alarm']}, leave by "
+                      f"{dawn['leave_by']}, face {dawn['compass_degrees']}° "
+                      f"{dawn['compass']}.")
+        elif ts >= 60:
+            verdict = "EVENING"
+            headline = "Sleep in — tomorrow evening is the one, dawn won't match it."
+            detail = (f"Tomorrow's sunset {evening['sunset']} scores {ts}/100 "
+                      f"against dawn's {ds}/100 at {dawn['sunrise']}; "
+                      "no alarm needed.")
+        elif ds >= 40 and ds > ts:
+            verdict = "MAYBE_DAWN"
+            headline = ("Neither tomorrow sky is a sure thing, but dawn "
+                        "edges it if you're up anyway.")
+            detail = (f"Sunrise {dawn['sunrise']} {ds}/100, evening "
+                      f"{evening['sunset']} {ts}/100 — only worth the "
+                      f"{dawn['alarm']} alarm if you're an early riser.")
+        else:
+            verdict = "NEITHER"
+            headline = "Neither tomorrow dawn nor tomorrow evening earns the trip."
+            detail = (f"Sunrise {dawn['sunrise']} {ds}/100, sunset "
+                      f"{evening['sunset']} {ts}/100 — the agent will keep "
+                      "watching for a better sky.")
+        return {"verdict": verdict, "headline": headline, "detail": detail,
+                "tonight_score": ts, "tonight_sunset": evening["sunset"],
+                "evening_date": evening["date"], "rolled": True,
+                "evening_label": "🌇 Tomorrow eve",
+                "dawn_label": "🌅 Tomorrow",
+                "subtitle": ("— tomorrow's sunset vs tomorrow's sunrise, "
+                             "same formula"),
+                "tomorrow": dawn}
     ts, ds = tonight["score"], dawn["score"]
     if ts >= 60 and ds >= 60:
         verdict = "BOTH"
@@ -6539,6 +6585,10 @@ def dawn_patrol(days):
                   "the agent will keep watching for a better sky.")
     return {"verdict": verdict, "headline": headline, "detail": detail,
             "tonight_score": ts, "tonight_sunset": tonight["sunset"],
+            "evening_date": tonight["date"], "rolled": False,
+            "evening_label": "🌇 Tonight", "dawn_label": "🌅 Tomorrow",
+            "subtitle": ("— tonight's sunset vs tomorrow's sunrise, "
+                         "same formula"),
             "tomorrow": dawn}
 
 def _upcoming_days(days, now=None):
@@ -8443,11 +8493,11 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div>
 <div class="muted" id="shareStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
-<div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
-<div class="cityrow"><span class="cityname">🌇 Tonight</span>
+<div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" id="dawnSubtitle" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
+<div class="cityrow"><span class="cityname" id="dawnEveningLabel">🌇 Tonight</span>
 <span class="bar"><i id="dawnTonightBar"></i></span>
 <span class="citymeta" id="dawnTonightMeta"></span></div>
-<div class="cityrow"><span class="cityname">🌅 Tomorrow</span>
+<div class="cityrow"><span class="cityname" id="dawnLabel">🌅 Tomorrow</span>
 <span class="bar"><i id="dawnTomorrowBar"></i></span>
 <span class="citymeta" id="dawnTomorrowMeta"></span></div>
 <p style="margin:12px 0 4px"><b id="dawnHeadline"></b></p>
@@ -9190,6 +9240,9 @@ function applyData(j,stale){
   DAWN=j.dawn_patrol||null;
   if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;
    $('dawncard').style.display='block';
+   if(DAWN.subtitle)$('dawnSubtitle').textContent=DAWN.subtitle;
+   if(DAWN.evening_label)$('dawnEveningLabel').textContent=DAWN.evening_label;
+   if(DAWN.dawn_label)$('dawnLabel').textContent=DAWN.dawn_label;
    $('dawnTonightBar').style.width=DAWN.tonight_score+'%';
    $('dawnTonightMeta').innerHTML=`<b>${DAWN.tonight_score}</b>/100 · 🌇 ${DAWN.tonight_sunset}`;
    $('dawnTomorrowBar').style.width=m.score+'%';
