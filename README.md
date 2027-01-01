@@ -55,6 +55,16 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Plain-text briefing rolls to tomorrow too: the dashboard call card
+  already switched to tomorrow once tonight's window ended, but
+  /briefing.txt kept telling late readers (agents, widgets, curl) to
+  leave by a time already past for an evening already gone — e.g.
+  tonight's SKIP 32/100 hours after its window, while tomorrow scored
+  GO 70/100. The text briefing now rolls to tomorrow's call with
+  tonight's closing score kept in the header, and its spoken text is
+  re-anchored from "tonight" to "tomorrow evening". Verified locally
+  by exercising both branches (window passed / still ahead) and on
+  the live /briefing.txt after deploy.
 - After-hours call names tomorrow's spot: the rolled-to-tomorrow
   call card gave score, sunset, leave-by and bearing but withheld
   the where — "Spot is re-picked at the 12:30 check" — even though

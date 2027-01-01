@@ -6690,12 +6690,31 @@ def briefing_text(result):
     first: GO/MAYBE/SKIP, score, compass, leave-by, spot, phrase, and
     the week's best evening if tonight is not it. Built only from the
     assessment already computed — no extra upstream call — and it never
-    echoes coordinates, only the place label the caller supplied."""
+    echoes coordinates, only the place label the caller supplied.
+
+    After tonight's best window ends it rolls to tomorrow's call, like
+    the dashboard call card: a plain-text reader landing late must not
+    be told to leave by a time already past for an evening already
+    gone. Tonight's closing score stays in the header for honesty."""
     t = result["today"]
+    tonight = None
+    week = result.get("week") or []
+    try:
+        passed = datetime.now(timezone.utc) > datetime.fromisoformat(
+            t["best_end_iso"])
+    except (KeyError, TypeError, ValueError):
+        passed = False
+    if passed and len(week) > 1:
+        tonight, t = t, week[1]
     b = t.get("briefing") or {}
     peak = (t.get("peak_glow") or {}).get("peak_time")
+    header = (f"Golden Hour Coach — {t['date']} "
+              f"({result['location']['label']})")
+    if tonight is not None:
+        header += (f" · tomorrow's call (tonight's window has passed, "
+                   f"closed {tonight['score']}/100)")
     lines = [
-        f"Golden Hour Coach — {t['date']} ({result['location']['label']})",
+        header,
         f"{b.get('decision', '')} · sunset {t['score']}/100 · {t['verdict']}",
         f"Sunset {t['sunset']} · face {t['compass_degrees']}° {t['compass']}"
         + (f" · peak glow {peak}" if peak else ""),
@@ -6707,7 +6726,17 @@ def briefing_text(result):
     if best.get("date") and best["date"] != t["date"]:
         lines.append(f"Best this week: {best['date']} at {best['score']}/100")
     if b.get("text"):
-        lines += ["", b["text"]]
+        text = b["text"]
+        if tonight is not None:
+            # The spoken briefing is written for "tonight"; re-anchor it
+            # to the evening it now describes.
+            text = (text.replace("; tomorrow likely worse",
+                                 "; the evening after likely worse")
+                    .replace("Tonight", "Tomorrow evening")
+                    .replace("tonight's", "tomorrow evening's")
+                    .replace("tonight", "tomorrow evening")
+                    .replace("today's", "that day's"))
+        lines += ["", text]
     lines += ["", "Full JSON: /api/today · Guide: /llms.txt"]
     return "\n".join(lines) + "\n"
 
