@@ -7566,7 +7566,7 @@ button:active{transform:scale(.98)}
 /* Sticky section nav: the page is one long evening plan, so a slim glass
    bar stays pinned and shows where you are in it. */
 .secnav{position:sticky;top:10px;z-index:40;display:flex;gap:4px;align-items:center;justify-content:flex-start;
-background:rgba(18,7,34,.72);backdrop-filter:blur(16px) saturate(1.2);
+background:rgba(18,7,34,.93);backdrop-filter:blur(16px) saturate(1.2);
 border:1px solid rgba(255,209,102,.4);border-radius:99px;padding:5px;margin:0 0 16px;
 box-shadow:0 12px 34px rgba(20,4,40,.45),inset 0 1px 0 rgba(255,255,255,.22);
 overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
@@ -7576,14 +7576,32 @@ padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
 .secnav a.on{background:#ffd166;color:#5b2140}
 .navstatus{margin-left:auto;flex:none;font-size:12.5px;color:#e8d9c8;opacity:.85;padding-right:10px;white-space:nowrap}
 .navstatus b{color:#ffd166;font-weight:700}
-@media(max-width:640px){.navstatus{display:none}}
+@media(max-width:640px){.navstatus{display:none}.wrap .eyebrow{white-space:nowrap;font-size:11px;padding:5px 10px}.eyebrow em{display:none}.secnav{-webkit-mask-image:linear-gradient(90deg,#000 93%,transparent);mask-image:linear-gradient(90deg,#000 93%,transparent)}}
 .secnav a:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media(hover:hover){.secnav a:not(.on):hover{background:rgba(255,209,102,.22)}}
+/* 30-second tour: the page is long and its best proof (the journal) sits
+   at the bottom, so one tap walks a first-time visitor through the five
+   stops that matter, highlighting each card as it goes. */
+.tourbtn{flex:none;background:transparent;color:#ffd166;border:1px solid rgba(255,209,102,.65);
+font-size:13px;font-weight:700;padding:5px 12px}
+@media(hover:hover){.tourbtn:hover{background:rgba(255,209,102,.18)}}
+.tourbox{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:60;
+width:min(560px,calc(100vw - 28px));background:rgba(18,7,34,.97);
+border:1px solid rgba(255,209,102,.65);border-radius:18px;padding:14px 16px;
+box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
+.tourbox b{color:#ffd166;font-size:15px}
+.tourbox p{margin:4px 0 10px;font-size:14.5px;line-height:1.5}
+.tourrow{display:flex;align-items:center;gap:8px}
+.tourrow span{margin-right:auto;font-size:12.5px;opacity:.8;font-variant-numeric:tabular-nums}
+.tourrow button{padding:8px 16px;font-size:14px}
+.tourrow .tournext{background:linear-gradient(135deg,#ffd166,#ff9e5e);color:#4a1430;font-weight:800}
+.tourrow .tourskip{background:transparent;color:#ffe9c4;border:1px solid rgba(255,233,196,.4)}
+.card.tour-on{outline:2px solid #ffd166;outline-offset:3px}
 .card{scroll-margin-top:74px}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:32px;margin:2px 0 0}.horizon-rule i{width:40px;height:20px}}
+@media(max-width:640px){.tourbtn{order:-1;padding:5px 9px;font-size:12px}.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:32px;margin:2px 0 0}.horizon-rule i{width:40px;height:20px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
@@ -7921,7 +7939,8 @@ background:rgba(0,0,0,.18);border:1px solid rgba(255,209,102,.45)}
 border-bottom:1px solid rgba(255,255,255,.12)}
 .camrow:last-of-type{border-bottom:0}
 .camrow .set{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
-@media(max-width:640px){.camrow{grid-template-columns:1fr}}
+@media(max-width:640px){.camrow{grid-template-columns:1fr}.camrow .set{white-space:normal}}
+html,body{overflow-x:clip}
 .sun{animation:float 5s ease-in-out infinite;display:inline-block}
 @keyframes float{50%{transform:translateY(-6px)}}
 @media(hover:hover){button:hover{transform:translateY(-1px)}.swatch:hover{transform:translateY(-2px)}}
@@ -7953,7 +7972,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  @page{margin:12mm}
  body{background:#fff;color:#111;min-height:0}
  .wrap{max-width:none;padding:0}
- .secnav,.loc,.loop,.eyebrow,.horizon-rule,.weekbest,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ .secnav,.tourbox,.loc,.loop,.eyebrow,.horizon-rule,.weekbest,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
  #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
  #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
  #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
@@ -7979,15 +7998,19 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 }
 </style>
 <div class="wrap">
-<div class="eyebrow"><i></i> Autonomous agent, living on a Fly Sprite</div>
+<div class="eyebrow"><i></i> Autonomous agent on a Fly Sprite<span id="proof"></span></div>
 <h1>Golden Hour Coach</h1>
 <div class="horizon-rule" aria-hidden="true"><i></i></div>
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
 <nav class="secnav" aria-label="Page sections">
- <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a><span class="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
+ <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ 30-second tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
+<div class="tourbox" id="tourbox" hidden role="dialog" aria-label="Guided tour">
+<b id="tourtitle"></b><p id="tourtext"></p>
+<div class="tourrow"><span id="tourstep"></span><button class="tourskip" onclick="endTour()">Skip tour</button><button class="tournext" id="tournext" onclick="nextTour()">Next →</button></div>
+</div>
 <div class="card call loading" id="callcard" aria-live="polite">
  <div class="calldecision"><div class="pill maybe" id="decision">···</div>
  <div class="callscore" id="callscore">—<small>/100</small></div>
@@ -7995,10 +8018,10 @@ into its journal. No human in the loop.</p>
  <div class="callscale" aria-hidden="true"><div class="cs-bar"><i class="cs-skip"></i><i class="cs-maybe"></i><i class="cs-go"></i><b id="callmarker"></b></div><div class="cs-labels"><span>SKIP</span><span>MAYBE</span><span>GO</span></div></div><div class="callparts" id="callparts"></div></div>
  <div style="min-width:0"><div class="calllabel" id="calllabel">The agent's call for today</div>
  <div class="head" id="callhead">Reading tonight's sky…</div><div class="muted" id="calldetail">Layered cloud, visibility and air data are being read now — scored the same transparent way the agent scores every evening at 12:30, then checked again before sunset.</div>
- <a class="callsky" id="callsky" href="#skycard" aria-label="Tonight's predicted sky, simulated from the forecast palette — open the full sky preview"><i class="cs-band" id="callskyBand"></i><i class="cs-band mid" id="callskyBandMid"></i><i class="cs-band low" id="callskyBandLow"></i><i class="cs-sun" id="callskySun"></i><span id="callskyLabel">🎨 Tonight's predicted sky</span></a>
+ <a class="callsky" id="callsky" href="#skycard" aria-label="Tonight's predicted sky, simulated from the forecast palette — open the full sky preview"><i class="cs-band" id="callskyBand"></i><i class="cs-band mid" id="callskyBandMid"></i><i class="cs-band low" id="callskyBandLow"></i><i class="cs-sun" id="callskySun"></i><span id="callskyLabel">Tonight's predicted sky</span></a>
  <a class="weekbest" id="weekbest" href="#weekcard" hidden></a>
  <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"><div class="callfact"><span>Sunset</span><b>—</b></div><div class="callfact"><span>Leave by</span><b>—</b></div><div class="callfact"><span>Face</span><b>—</b></div><div class="callfact"><span>Best window</span><b>—</b></div></div>
- <div class="callwhere"><span id="callwhereText">📍 Picking tonight's viewing spot…</span><button id="trybtn" onclick="useMyLocation(this)">Try your sky</button><span class="muted" id="trystatus" aria-live="polite"></span></div>
+ <div class="callwhere"><span id="callwhereText">Picking tonight's viewing spot…</span><button id="trybtn" onclick="useMyLocation(this)">Use my location</button><span class="muted" id="trystatus" aria-live="polite"></span></div>
  <div class="calltl" id="calltl"><div class="tl-head"><span id="tl-title">Tonight, on one line</span><b id="tl-now"></b></div><div class="tl-track" id="tl-track"></div></div>
  <div class="muted" id="memory" style="margin-top:6px;min-height:3em"></div>
  <div class="evolution" id="evolution" style="min-height:140px"></div>
@@ -8217,7 +8240,13 @@ function renderSky(){
  const sun=$('skySun');
  sun.style.left=(10+80*Math.max(0,Math.min(1,(T.compass_degrees-180)/120)))+'%';
  sun.style.bottom='17%';
- sun.style.opacity=Math.max(.15,1-c.low/120).toFixed(2); // low cloud dims the disc
+ // Every layer veils the disc, not just low cloud: a near-solid mid/high
+ // sheet (100%/100%) used to leave a full-bright sun under text saying the
+ // sheet mutes the colour. Opacity + soft focus scale with total cover.
+ const veil=c.low/100+c.mid*0.004+c.high*0.0022;
+ sun.style.opacity=Math.max(.12,1-veil).toFixed(2);
+ sun.style.filter='blur('+Math.min(3,Math.max(0,(veil-.3)*5)).toFixed(1)+'px) saturate('+
+  Math.max(.35,1-veil*.55).toFixed(2)+')';
  $('skyFace').textContent=`🧭 Face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
  const strip=$('callsky');
  if(strip){
@@ -8225,18 +8254,19 @@ function renderSky(){
   if(stops.length>1)strip.style.background='linear-gradient(180deg,'+
    stops.map((x,i)=>x.hex+' '+([0,38,62,84,100][i]??Math.round(i*100/(stops.length-1)))+'%').join(',')+')';
   const cs=$('callskySun');
-  cs.style.left=sun.style.left;cs.style.opacity=sun.style.opacity;
+  cs.style.left=sun.style.left;cs.style.opacity=sun.style.opacity;cs.style.filter=sun.style.filter;
   $('callskyBand').style.opacity=(c.high/100*0.55).toFixed(2);
   $('callskyBandMid').style.opacity=(c.mid/100*0.6).toFixed(2);
   $('callskyBandLow').style.opacity=(c.low/100*0.85).toFixed(2);
-  $('callskyLabel').textContent=`🎨 Tonight's predicted sky · face ${T.compass_degrees}° ${T.compass}`;
+  $('callskyLabel').textContent=`Tonight's predicted sky · face ${T.compass_degrees}° ${T.compass}`;
  }
  $('skyCaption').textContent=
   (T.fire_cloud==='high'?'Fire-cloud setup: expect the mid/high cloud to light up pink and orange after the sun drops.'
    :T.score>=60?'A colourful sky is likely — the cloud canvas should catch pink and gold near the horizon.'
    :T.score>=40?'Muted colours at best; any glow will hug the horizon for a few minutes.'
    :'A flat, grey evening is likely — the preview is honest about it.')
-  +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`:'')
+  +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`
+    :(c.mid>=80&&c.high>=80)?` The near-solid mid/high sheet (mid ${c.mid}% · high ${c.high}%) veils the disc — expect a pale glow, not a sharp sun.`:'')
   +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
  renderPalette();
 }
@@ -8776,11 +8806,11 @@ function applyData(j,stale){
    $('callfacts').innerHTML=facts.map(f=>
     `<div class="callfact${f[0]==='Face'?' face':''}"><span>${f[0]}</span><b>${f[1]}</b>${f[0]==='Face'?dial:''}</div>`).join('');
    const cw=$('callwhereText');
-   if(cw)cw.innerHTML=tm?'📍 Spot is re-picked at the <b>12:30</b> check':
-    (dec==='SKIP'?'📍 If passing: ':'📍 Head to ')+'<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+' min ride</span>';
+   if(cw)cw.innerHTML=tm?'Spot is re-picked at the <b>12:30</b> check':
+    (dec==='SKIP'?'If passing: ':'Head to ')+'<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+' min ride</span>';
    if(cw&&!tm)cw.querySelector('b').textContent=t.spot.name;
    const tb=$('trybtn');
-   if(tb){tb.disabled=!!VISITOR;tb.textContent=VISITOR?'✓ Your sky':'Try your sky';}
+   if(tb){tb.disabled=!!VISITOR;tb.textContent=VISITOR?'✓ Showing your sky' :'Use my location';}
    renderCallTimeline(t,dec,j.location?j.location.timezone:null);
    const wb=$('weekbest');
    // Best *ahead*, not best overall: after tonight's window passes the
@@ -9008,6 +9038,9 @@ async function hist(){
  let j;
  try{j=await (await fetch('/api/history')).json();}
  catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';return;}
+ if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
+  $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
+  $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>';}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
  if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;
@@ -9395,6 +9428,31 @@ function speak(){speakText(T.phrase.en)}
 function applyFocus(on){document.body.classList.toggle('focus',on);
  const b=$('focusbtn');if(b){b.setAttribute('aria-pressed',on?'true':'false');
   b.textContent=on?'🔭 Full view':'✨ Focus view';b.classList.toggle('on',on);}}
+/* 30-second tour: five stops, each card highlighted in turn. */
+var TOUR=[
+ ['callcard','The call','GO, MAYBE or SKIP for tonight — with the score broken down point by point, so the agent has to show its working.'],
+ ['skycard','The predicted sky','Tonight\u2019s sky simulated from the forecast cloud layers: the sun sits at the exact compass bearing to face, veiled by however much cloud is really there.'],
+ ['plancard','The plan','Leave-by time, viewing spot, best window and the ride home — one step-by-step plan, not a weather table. It works for your location too.'],
+ ['weekcard','The week ahead','Seven evenings scored the same way, so a poor tonight just means the agent points you at the better evening. Tap any day to preview it.'],
+ ['journalcard','Proof it runs itself','Every day at 12:30 the agent scores the evening and writes it into its journal — no human in the loop. This is the record it has kept.']];
+var tourAt=-1;
+function showTour(){
+ var step=TOUR[tourAt],el=$(step[0]);if(!el){endTour();return}
+ document.querySelectorAll('.card.tour-on').forEach(function(c){c.classList.remove('tour-on')});
+ el.classList.add('tour-on');
+ var reduced=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+ el.scrollIntoView({behavior:reduced?'auto':'smooth',block:'start'});
+ $('tourtitle').textContent=step[1];$('tourtext').textContent=step[2];
+ $('tourstep').textContent=(tourAt+1)+' of '+TOUR.length;
+ $('tournext').textContent=tourAt===TOUR.length-1?'Done ✓':'Next →';
+}
+function startTour(){tourAt=0;$('tourbox').hidden=false;showTour();$('tournext').focus()}
+function nextTour(){if(tourAt>=TOUR.length-1){endTour();return}tourAt++;showTour()}
+function endTour(){tourAt=-1;$('tourbox').hidden=true;
+ document.querySelectorAll('.card.tour-on').forEach(function(c){c.classList.remove('tour-on')});
+ var b=$('tourbtn');if(b)b.focus()}
+document.addEventListener('keydown',function(e){
+ if(e.key==='Escape'&&tourAt>=0)endTour()});
 /* Section nav: highlight the part of the evening plan on screen. */
 (function(){var links=[].slice.call(document.querySelectorAll('.secnav a'));
 var map={};links.forEach(function(a){map[a.getAttribute('href').slice(1)]=a});
