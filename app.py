@@ -6229,7 +6229,15 @@ def agent_call(days):
     if t["fire_cloud"] == "high":
         reasons.append("fire-cloud setup looks strong")
     if t["score"] < 80:
-        reasons.append("main drag: " + PART_WHY[weak])
+        why = PART_WHY[weak]
+        if weak == "mid_high_cloud":
+            # The canvas scores best at 25-65% cover; a near-solid sheet
+            # loses points the other way, so say which side tonight is on.
+            mh = max(t["clouds"]["mid"], t["clouds"]["high"])
+            if mh > 65:
+                why = (f"too much high cloud ({mh}% cover) — a near-solid "
+                       "sheet mutes the colour instead of catching it")
+        reasons.append("main drag: " + why)
     if t["us_aqi"] is not None and t["us_aqi"] > 100:
         reasons.append(f"air quality is {t['aqi_label']} (US AQI {t['us_aqi']})")
     detail = "; ".join(reasons).capitalize() + "." if reasons else ""
