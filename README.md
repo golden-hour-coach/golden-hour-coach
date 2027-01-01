@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- No first-screen jump: the "Live in Box" proof strip used to start
+  hidden and pop in once `/api/history` answered, shoving the nav and
+  call card down mid-read. It now paints immediately as a reserved-
+  height placeholder ("Checking the agent's Box journal archive…"),
+  the live counts swap in at the same height (taller reservation on
+  phones, where the filename wraps to three lines), and the copy is
+  one short line. Empty/unreachable Box states say so in the same
+  strip instead of leaving it blank.
 - The agent's notebook reads as three entries, not one paragraph: the
   first screen's memory, forecast-evolution and self-audit lines ran
   together as small print with only the middle one labelled and

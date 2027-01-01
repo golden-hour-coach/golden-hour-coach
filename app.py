@@ -7723,7 +7723,11 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .tourrow .tourskip{background:transparent;color:#ffe9c4;border:1px solid rgba(255,233,196,.4)}
 .card.tour-on{outline:2px solid #ffd166;outline-offset:3px}
 .card{scroll-margin-top:74px}
-.boxproof{display:block;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
+/* Reserved height: the strip is in the first paint as a placeholder and
+   the live Box counts swap in without shoving the nav and call card down
+   (the old hidden-then-pop strip shifted the whole first screen). */
+.boxproof{display:flex;align-items:center;min-height:40px;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
+@media(max-width:640px){.boxproof{min-height:77px}}
 .boxproof[hidden],.tourbox[hidden]{display:none}
 .boxproof b{color:#ffd166}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
@@ -8163,7 +8167,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
-<a class="boxproof" id="boxproof" href="#journalcard" hidden></a>
+<a class="boxproof" id="boxproof" href="#journalcard" aria-live="polite">📦 Checking the agent’s Box journal archive…</a>
 <nav class="secnav" aria-label="Page sections">
  <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
@@ -9249,13 +9253,15 @@ function tick(){
 async function hist(){
  let j;
  try{j=await (await fetch('/api/history?summary=1')).json();}
- catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';return;}
+ catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';
+  $('boxproof').textContent='📦 Box journal archive unreachable right now → Journal';return;}
  if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
   $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
   $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>';}
- if(j.box_files&&j.box_files.length){const bp=$('boxproof');const latest=[...j.box_files].sort().slice(-1)[0];
-  bp.hidden=false;
-  bp.innerHTML='📦 <b>Live in Box:</b> '+j.box_files.length+' file(s) archived — latest '+latest+' · '+(j.agent?j.agent.checkpoints+' checkpoints across '+j.agent.entries+' evenings, ':'')+'written by the agent itself (12:30 + pre-sunset re-check) via the Sprites connector · token never on the Sprite → Journal';}
+ {const bp=$('boxproof');
+  if(j.box_files&&j.box_files.length){const latest=[...j.box_files].filter(f=>/golden-hour-\d{4}-/.test(f)).sort().slice(-1)[0]||[...j.box_files].sort().slice(-1)[0];
+   bp.innerHTML='📦 <b>Live in Box:</b> '+j.box_files.length+' files · latest '+latest+' · written by the agent itself → Journal';}
+  else bp.textContent='📦 No Box archive yet — the journal entries live below → Journal';}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
  if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;
