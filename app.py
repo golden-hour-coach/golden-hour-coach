@@ -7379,17 +7379,50 @@ def share_svg(result, day_index=0):
 </svg>"""
 
 # ---- Box journal via Sprites connector gateway (Sprite never holds token) ----
-def _gateway():
-    gw = os.environ.get("CONNECTOR_GATEWAY_URL", "").rstrip("/")
-    if gw:
-        return gw
+def _gateway(provider="box"):
+    # Box keeps its env override for local testing; other providers are
+    # discovered the same way. The gateway attaches the credential, so
+    # no connector key ever enters this Sprite.
+    if provider == "box":
+        gw = os.environ.get("CONNECTOR_GATEWAY_URL", "").rstrip("/")
+        if gw:
+            return gw
     try:
         import subprocess
-        out = subprocess.run(["/.sprite/bin/sprite-env", "connectors", "find", "box"],
+        out = subprocess.run(["/.sprite/bin/sprite-env", "connectors", "find", provider],
                              capture_output=True, text=True, timeout=15).stdout
         return json.loads(out)["connector"]["gateway_base_url"].rstrip("/")
     except Exception:
         return ""
+
+# ---- Deepgram voice via Sprites connector (key never on the Sprite) ----
+# Ready for authorisation: once a Deepgram connector is granted to this
+# Sprite in the Fly dashboard, /api/speak voices the F1 phrase and the
+# briefing with Aura-2. Until then it returns 503 and the page falls
+# back to the browser's own speechSynthesis, so nothing breaks.
+_speak_lock = threading.Lock()
+_speak_last = [0.0]
+def deepgram_speak(text):
+    gw = _gateway("deepgram")
+    if not gw:
+        return None
+    # Public endpoint: cap length and rate so it cannot be farmed as a
+    # free TTS proxy against the connector's credit.
+    text = " ".join(str(text).split())[:600]
+    if not text:
+        return None
+    with _speak_lock:
+        now = time.time()
+        if now - _speak_last[0] < 2:
+            return None
+        _speak_last[0] = now
+    body = json.dumps({"text": text}).encode()
+    req = urllib.request.Request(
+        gw + "/v1/speak?model=aura-2-thalia-en&encoding=mp3",
+        data=body, method="POST",
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
 
 def _box_upload(gw, name, content):
     import uuid
@@ -7445,8 +7478,31 @@ def save_journal(entry, source="manual"):
         gw = _gateway()
         if gw:
             name = f"golden-hour-{entry['date']}.json"
-            status = _box_upload(gw, name, json.dumps(entry, ensure_ascii=False, indent=2).encode())
-            return {"saved_via": "box-connector", "status": status, "file": name}
+            try:
+                status = _box_upload(gw, name, json.dumps(entry, ensure_ascii=False, indent=2).encode())
+                # Box is the agent's long-term memory, not a dump:
+                # a human-readable latest briefing and a journal
+                # index (memory + file list) live beside the raw
+                # evening JSON, refreshed on every save.
+                brief = (f"Golden Hour Coach — {entry['date']}\n"
+                         f"Score {entry.get('score')}/100 · {entry.get('verdict')}\n"
+                         f"Sunset {entry.get('sunset')} · face {entry.get('compass_degrees')}° {entry.get('compass')}\n"
+                         f"Best window {entry.get('best_window')} · leave by {entry.get('leave_by')}\n"
+                         f"Saved by {source} at {entry['saved_at']}\n")
+                _box_upload(gw, "golden-hour-latest.txt", brief.encode())
+                index = {"memory": journal_memory(),
+                         "evenings": [r.get("date") for r in history(60)],
+                         "updated_at": entry["saved_at"],
+                         "updated_by": source}
+                _box_upload(gw, "golden-hour-journal-index.json",
+                            json.dumps(index, ensure_ascii=False, indent=2).encode())
+                return {"saved_via": "box-connector", "status": status,
+                        "file": name,
+                        "also_in_box": ["golden-hour-latest.txt",
+                                        "golden-hour-journal-index.json"]}
+            except Exception as e:
+                return {"saved_via": "local (Box upload failed)",
+                        "box_error": type(e).__name__, "file": name}
         return {"saved_via": "local"}
 
 def _journal_rows():
@@ -7522,16 +7578,22 @@ def journal_memory():
             "go_streak": streak, "recent_avg": recent_avg,
             "summary": summary}
 
-def box_files():
+def box_meta():
+    """Live Box evidence: names, sizes, modified times of journal files."""
     gw = _gateway()
     if not gw:
         return []
     try:
         data = _get(gw + "/2.0/folders/0/items?fields=name,modified_at,size&limit=100")
-        return [e["name"] for e in data.get("entries", [])
+        return [{"name": e["name"], "size": e.get("size"),
+                 "modified_at": e.get("modified_at")}
+                for e in data.get("entries", [])
                 if e.get("name", "").startswith("golden-hour-")]
     except Exception:
         return []
+
+def box_files():
+    return [e["name"] for e in box_meta()]
 
 def daily_agent():
     """The agent's daily routine, no human in the loop: at 12:30 local it
@@ -7654,6 +7716,8 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .tourrow .tourskip{background:transparent;color:#ffe9c4;border:1px solid rgba(255,233,196,.4)}
 .card.tour-on{outline:2px solid #ffd166;outline-offset:3px}
 .card{scroll-margin-top:74px}
+.boxproof{display:block;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
+.boxproof b{color:#ffd166}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
@@ -8069,6 +8133,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  .tl-head b,.tl-peaklabel{color:#111}.tl-now{display:none}
  #evolution,#memory,#selfaudit{min-height:0!important}
  .hero svg text{fill:#111}
+ #score{color:#111!important;text-shadow:none!important}#arc{stroke:#555!important}
  .kititem em{color:#111}
  .peakbars{border-bottom-color:#999}
  .cloudhour .cols{border-bottom-color:#999}
@@ -8081,6 +8146,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
+<a class="boxproof" id="boxproof" href="#journalcard" hidden></a>
 <nav class="secnav" aria-label="Page sections">
  <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
@@ -8447,7 +8513,15 @@ function renderPeak(){
 }
 function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('score').innerHTML=T.score+'<small>/100</small>';
- $('arc').style.transition='stroke-dashoffset 1.2s';
+ // The ring wears the verdict, like the call-card score: gold only for
+ // GO, warm cream for MAYBE, muted lilac for SKIP — a glowing gold ring
+ // around a 32 read as a good score the agent had just vetoed.
+ const ring=T.score>=60?'#ffd166':T.score>=40?'#ffe9c4':'#c9b3d9';
+ $('score').style.color=ring;
+ $('score').style.textShadow=T.score>=60?'0 3px 22px rgba(255,160,60,.55)'
+  :T.score>=40?'0 3px 18px rgba(255,220,170,.35)':'none';
+ $('arc').style.transition='stroke-dashoffset 1.2s, stroke .6s';
+ $('arc').style.stroke=ring;
  $('arc').style.strokeDashoffset=490*(1-T.score/100);
  $('verdict').textContent=T.verdict+' · '+T.verdict_zh;
  $('meta').textContent=`Sunset ${T.sunset} · sunrise ${T.sunrise} · fire-cloud chance ${T.fire_cloud} · leave by ${T.leave_by}`;
@@ -9154,6 +9228,9 @@ async function hist(){
  if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
   $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
   $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>';}
+ if(j.box_files&&j.box_files.length){const bp=$('boxproof');const latest=[...j.box_files].sort().slice(-1)[0];
+  bp.hidden=false;
+  bp.innerHTML='📦 <b>Live in Box:</b> '+j.box_files.length+' file(s) archived — latest '+latest+' · '+(j.agent?j.agent.checkpoints+' checkpoints across '+j.agent.entries+' evenings, ':'')+'written by the agent itself (12:30 + pre-sunset re-check) via the Sprites connector · token never on the Sprite → Journal';}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
  if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;
@@ -9529,13 +9606,24 @@ function renderReview(items){
    reveal.textContent=show?'Hide meaning':'Show meaning';};
   row.append(when,en,hear,reveal,meaning); el.appendChild(row);});
 }
-function speakText(text){const u=new SpeechSynthesisUtterance(text);u.lang='en-GB';speechSynthesis.speak(u)}
+let _voiceAudio=null;
+async function speakText(text){
+ // Deepgram Aura-2 via the Sprites connector when authorised; the
+ // browser voice is the honest fallback until then.
+ try{
+  const r=await fetch('/api/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+  if(r.ok){const url=URL.createObjectURL(await r.blob());
+   if(_voiceAudio)_voiceAudio.pause();
+   _voiceAudio=new Audio(url);await _voiceAudio.play();return;}
+ }catch(e){}
+ if('speechSynthesis' in window){const u=new SpeechSynthesisUtterance(text);u.lang='en-GB';speechSynthesis.speak(u)}
+}
 function speakBriefing(btn){
- if(!('speechSynthesis' in window)||!T.briefing){btn.textContent='🔇 Speech not available here';return}
- if(speechSynthesis.speaking){speechSynthesis.cancel();btn.textContent='🔊 Hear the briefing';return}
- const u=new SpeechSynthesisUtterance(T.briefing.text);u.lang='en-GB';u.rate=1.02;
- u.onend=u.onerror=()=>{btn.textContent='🔊 Hear the briefing'};
- btn.textContent='⏹️ Stop briefing';speechSynthesis.speak(u);
+ if(!T.briefing){btn.textContent='🔇 Speech not available here';return}
+ if(_voiceAudio&&!_voiceAudio.paused){_voiceAudio.pause();btn.textContent='🔊 Hear the briefing';return}
+ if('speechSynthesis' in window&&speechSynthesis.speaking){speechSynthesis.cancel();btn.textContent='🔊 Hear the briefing';return}
+ btn.textContent='⏹️ Stop briefing';
+ speakText(T.briefing.text).finally(()=>{btn.textContent='🔊 Hear the briefing'});
 }
 function speak(){speakText(T.phrase.en)}
 function applyFocus(on){document.body.classList.toggle('focus',on);
@@ -10156,11 +10244,15 @@ class H(BaseHTTPRequestHandler):
                     hist = [{k: r.get(k) for k in
                              ("date", "score", "verdict", "sunset",
                               "saved_by")} for r in hist]
-                self._send({"history": hist, "box_files": box_files(),
+                meta = box_meta()
+                self._send({"history": hist,
+                            "box_files": [e["name"] for e in meta],
+                            "box_meta": meta,
                             "memory": journal_memory(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
                                       "last_saved_by": hist[0].get("saved_by") if hist else None,
-                                      "entries": len(hist)}},
+                                      "entries": len(hist),
+                                      "checkpoints": len(_journal_rows())}},
                            headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/":
                 # no-cache + ETag: repeat visits revalidate cheaply
@@ -10187,10 +10279,11 @@ class H(BaseHTTPRequestHandler):
         self._guarded(self._post_impl)
 
     def _post_impl(self):
-        # Only /api/today accepts POST; anything else is a real 404,
-        # not a journal write. Journal always records the agent's
-        # home location, never a visitor's.
-        if urllib.parse.urlparse(self.path).path != "/api/today":
+        # Only /api/today and /api/speak accept POST; anything else is
+        # a real 404, not a journal write. Journal always records the
+        # agent's home location, never a visitor's.
+        post_path = urllib.parse.urlparse(self.path).path
+        if post_path not in ("/api/today", "/api/speak"):
             # Drain (or close) so an unread body cannot poison the
             # next request on a kept-alive connection.
             self._drain_request_body(include_post=True)
@@ -10220,8 +10313,25 @@ class H(BaseHTTPRequestHandler):
             self._send({"error": "request body too large"}, status=413,
                        headers={"Cache-Control": "no-store"})
             return
-        if length:
-            self.rfile.read(length)  # ignored, but consumed honestly
+        raw = self.rfile.read(length) if length else b""
+        if post_path == "/api/speak":
+            try:
+                text = json.loads(raw or b"{}").get("text", "")
+            except Exception:
+                text = ""
+            try:
+                audio = deepgram_speak(text)
+            except Exception:
+                audio = None
+            if audio:
+                self._send(audio, "audio/mpeg",
+                           headers={"Cache-Control": "private, no-store",
+                                    "X-Voice": "deepgram-aura-2"})
+            else:
+                self._send({"error": "voice connector not authorised yet"},
+                           status=503,
+                           headers={"Cache-Control": "no-store"})
+            return
         try:
             result = assess()
             result["journal"] = save_journal(result["today"])

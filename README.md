@@ -1,20 +1,40 @@
 # Golden Hour Coach 🌇
 
-A personal agent living on a [Fly Sprite](https://fly.io/hackmas/), built for Hack-mas (Dec 26, 2026 – Jan 1, 2027).
+**In 30 seconds:** a personal agent that lives on a Fly Sprite. Every
+day at 12:30 it wakes itself, scores tonight's sunset 0–100, decides
+GO / MAYBE / SKIP, points your compass, picks a bike-reachable spot
+and a leave-by time, teaches one F1 English phrase for the ride —
+then writes the evening into its own journal in Box. No human in
+the loop. A poor tonight just means it points you at the better
+evening this week.
 
-**Demo:** https://golden-hour-coach-cariu.sprites.app/
+**Live demo:** https://golden-hour-coach-cariu.sprites.app/
+**Demo video:** `golden-hour-coach-demo.mp4` in this repo (real
+screen recording of the live Sprite, English narration + captions).
 
-Every day it:
+![Golden Hour Coach desktop](docs/desktop.png)
+![Golden Hour Coach mobile](docs/mobile.png)
 
-- **Scores the sunset** (0–100) from Open-Meteo layered-cloud, visibility and rain data, with a transparent score breakdown
-- **Points your compass** — exact degrees to face, with a live compass dial
-- **Plans the ride** — a bike-reachable viewing spot, leave-by time, best-window countdown, clothing/air advice (US AQI + PM2.5 included)
-- **Forecasts the week** — 7-day sunset scores, best day highlighted
-- **First screen answers where** — tonight's viewing spot and ride time sit with the sunset/leave-by/compass facts, next to a "Try your sky" button, so a first-time visitor sees in seconds that it works for their own location
-- **First screen shows the sky** — a slim predicted-sky strip in the call card is painted from tonight's own colour palette (zenith to horizon), with the sun placed by compass bearing setting behind a horizon silhouette and all three cloud layers (white high, pink mid, dark low) banded by forecast cover; tapping it opens the full simulated sky preview
-- **Works anywhere** — visitors can use their own location (rounded to ~1 km in the browser, never stored or journalled) or preset cities; the journal always records the agent's home location
-- **Teaches one F1 English commentary phrase** for the ride, with translation, pronunciation, example, and text-to-speech
-- **Journals to Box** through a Sprites connector — the Sprite never holds the Box token; the gateway attaches it. The agent runs itself daily at 12:30 local and saves the journal with no human in the loop, and the page shows journal history.
+## Why it is an agent, not a page
+
+- **It runs itself.** Daily 12:30 self-wake + a re-check 60 minutes
+  before sunset, journalled with `saved_by` proof on the first screen.
+- **It remembers.** Streaks, personal bests, noon-vs-recheck
+  self-audit, and a journal index — all derived from its own record.
+- **It shows its working.** Every score breaks down point by point;
+  the predicted sky is painted from tonight's actual cloud layers.
+- **It works for your sky too.** Visitors use their own location
+  (rounded in the browser, never stored or journalled); the journal
+  always records the agent's home.
+- **Other agents can call it.** `/briefing.txt`, `/api/today`,
+  `/journal.xml`, `/feed.ics`, `/llms.txt`, `/.well-known/agent.json`.
+
+## Connectors — keys never enter the Sprite
+
+| Connector | What it does here | Proof on the page |
+|---|---|---|
+| **Box** | The agent's long-term memory: every save writes the evening JSON, a human-readable `golden-hour-latest.txt`, and `golden-hour-journal-index.json` through the Sprites connector gateway. The Sprite never holds the Box token. | Live "In Box" strip on the first screen: file count, latest file, checkpoints, evenings |
+| **Deepgram** | Aura-2 voice for the F1 phrase and the spoken briefing via `POST /api/speak` → connector gateway `/v1/speak`. Code is wired and rate-capped; until the connector is authorised in the Fly dashboard the page honestly falls back to the browser voice. | `X-Voice: deepgram-aura-2` response header once authorised |
 
 ## Run
 
@@ -31,6 +51,11 @@ Endpoints: `/` dashboard · `/api/today` (GET assess — tonight in full, week a
 Attach a Box connector in the Fly dashboard and grant it access to this Sprite (by name prefix or labels). The app auto-discovers the gateway via `sprite-env connectors find box`, or set `CONNECTOR_GATEWAY_URL`. Journal entries upload as `golden-hour-YYYY-MM-DD.json`. Without a connector, the journal falls back to local `journal.jsonl`.
 
 ## Recent improvements
+
+<details>
+<summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
+
+- The score ring wears the verdict: the plan card's big ring and its number stayed glowing gold whatever the call, so a SKIP 32/100 sat inside a gold halo directly under a first screen that had already muted that same score to lilac — the ring read as a good score the agent had just vetoed. Ring and number now follow the call-card palette (gold only for GO, warm cream for MAYBE, muted lilac with no glow for SKIP, same 60/40 thresholds), transitioning when a previewed day changes the call, and the print sheet forces both dark on paper. Verified locally with headless-Chromium screenshots at 1280px and 390px on live SKIP data (ring lilac, matching the call card) and a DOM check of the arc's computed stroke; live page/API/health checked after deploy.
 
 - The plan card stops saying the wind twice: the ride-wind line carried its summary ("Mostly crosswind both ways… Gusts to 43 km/h: grip the bars") and the advice list directly below repeated it verbatim whenever gusts or a leave-earlier buffer triggered it — and a storm watch/veto headline echoed the same way. The API keeps both (advice readers still get the warning standalone); the page now filters the echo out of the rendered list. Verified with headless-Chromium screenshots at 1280px locally (advice list ends at the barometer line, wind stated once); live page/API/health checked after deploy.
 
@@ -217,3 +242,17 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 - Open Graph / Twitter meta + favicon for link previews
 - Hardened responses: Content-Security-Policy locked to 'self' (no framing, no external hosts), Permissions-Policy (geolocation only for the page itself), robots.txt keeping crawlers off /api/ so visitor coordinates in URLs are never indexed, and /favicon.ico served instead of 404
 - Plain-text briefing at `/briefing.txt`: decision, score, compass, leave-by, spot, phrase and the week's best evening in one screen — for other agents, lock-screen widgets and `curl`, with the same visitor-location privacy as `/api/today` (private, no-store, no coordinates echoed)
+
+## Box depth + demo video (2027-01-01)
+Every journal save now writes three files to Box via the Sprites
+connector: the raw evening JSON (`golden-hour-YYYY-MM-DD.json`), a
+human-readable `golden-hour-latest.txt` briefing, and
+`golden-hour-journal-index.json` (agent memory + evening list).
+`/api/history` returns live Box file metadata (`box_meta`) and the
+checkpoint count; the first screen shows a live "In Box" proof strip
+so the connector depth is visible in 30 seconds, not buried at the
+page bottom. An 81-second demo video
+(`golden-hour-coach-demo.mp4`) walks the call, compass, 7-day plan
+and Box journal.
+
+</details>
