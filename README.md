@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Plan timeline stays chronological: every bonus step (first star,
+  ISS, moonrise, true night…) was inserted by time, but the
+  ride-home step was appended last — so on a dark-sky evening the
+  plan read "18:05 True night" before "16:50 Back home", on the
+  page, in the JSON and in the calendar feed. Ride-home now inserts
+  by time like every other step. Verified on the live API and feed
+  after deploy.
 - Agent discovery docs tell the truth: `/llms.txt` and
   `/.well-known/agent.json` still described `/briefing.txt` as
   "tonight's call" and `/share.svg` as a plain per-day card, after

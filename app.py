@@ -5557,9 +5557,12 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
                    if s_["time"] > step["time"]), len(plan))
         plan.insert(at, step)
     if _ride_home["applicable"]:
-        plan.append({"time": _ride_home["back_by"], "icon": "🏡",
-                     "text": (f"Back home — {_ride_home['ride_minutes']} min "
-                              f"ride, { _ride_home['darkness_arrive']}")})
+        step = {"time": _ride_home["back_by"], "icon": "🏡",
+                "text": (f"Back home — {_ride_home['ride_minutes']} min "
+                         f"ride, {_ride_home['darkness_arrive']}")}
+        at = next((k for k, s_ in enumerate(plan)
+                   if s_["time"] > step["time"]), len(plan))
+        plan.insert(at, step)
     return {
         "date": day, "sunset": sunset[11:16], "sunrise": w["daily"]["sunrise"][di][11:16],
         "compass_degrees": az, "compass": COMPASS8[round(az / 45) % 8],
