@@ -6327,12 +6327,16 @@ def agent_memory(today):
     prev = max(rows, key=lambda r: r["date"])
     best = max(rows, key=lambda r: r["score"])
     delta = today["score"] - round(prev["score"])
-    trend = (f"{delta:+d} vs {human_day(prev['date'])} ({round(prev['score'])}/100)"
-             if delta else f"level with {human_day(prev['date'])} ({round(prev['score'])}/100)")
+    if delta:
+        trend = (f"{abs(delta)} point{'s' if abs(delta) != 1 else ''} "
+                 f"{'above' if delta > 0 else 'below'} {human_day(prev['date'])} "
+                 f"({round(prev['score'])}/100)")
+    else:
+        trend = f"level with {human_day(prev['date'])} ({round(prev['score'])}/100)"
     go = sum(1 for r in rows if r["score"] >= 60)
     summary = (f"Today is {trend}. Best evening I remember: {human_day(best['date'])} "
                f"at {round(best['score'])}/100 · {go} GO evening{'s' if go != 1 else ''} "
-               f"in {len(rows)} journal entr{'ies' if len(rows) != 1 else 'y'}.")
+               f"in the {len(rows)} evening{'s' if len(rows) != 1 else ''} before today.")
     return {"entries": len(rows),
             "previous": {"date": prev["date"], "score": round(prev["score"]), "delta": delta},
             "best": {"date": best["date"], "score": round(best["score"])},
@@ -6405,8 +6409,11 @@ def forecast_evolution(today, now=None):
             trend = "steady"
             lead = "Holding steady"
         path = " → ".join(str(p["score"]) for p in points)
+        move = ("no change" if not delta else
+                f"{'up' if delta > 0 else 'down'} {abs(delta)} "
+                f"point{'s' if abs(delta) != 1 else ''}")
         summary = (f"{lead}: {path}/100 from {first['time']} to now "
-                   f"({delta:+d}).")
+                   f"({move}).")
         if first["decision"] != latest["decision"]:
             summary += (f" My call flipped {first['decision']} → "
                         f"{latest['decision']}.")
@@ -8013,7 +8020,13 @@ background:#ffd166;color:#5b2140;white-space:nowrap}
 box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 4px 14px rgba(242,201,138,.28)}
 .pill.skip{background:rgba(0,0,0,.4);color:#fff}
 .call .head{font-size:19px;font-weight:700}
-#memory,#selfaudit{font-size:13.5px;line-height:1.55;opacity:.9}
+#memory,#selfaudit{font-size:13.5px;line-height:1.55;opacity:.92}
+/* The agent's notebook: memory, forecast evolution and self-audit are
+   three separate entries, so each gets the same divider and gold label
+   instead of running together as one paragraph of small print. */
+#memory{margin-top:14px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
+#selfaudit{margin-top:12px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
+.nb-label{color:#ffd166;font-weight:750}
 .evolution{font-size:14px;margin-top:12px;border-top:1px solid rgba(255,255,255,.22);padding-top:10px}
 .evo-track{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:8px}
 .evo-point{background:rgba(0,0,0,.2);border:1px solid rgba(255,255,255,.28);
@@ -8170,9 +8183,9 @@ into its journal. No human in the loop.</p>
  <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"><div class="callfact"><span>Sunset</span><b>—</b></div><div class="callfact"><span>Leave by</span><b>—</b></div><div class="callfact"><span>Face</span><b>—</b></div><div class="callfact"><span>Best window</span><b>—</b></div></div>
  <div class="callwhere"><span id="callwhereText">Picking tonight's viewing spot…</span><button id="trybtn" onclick="useMyLocation(this)">Use my location</button><span class="muted" id="trystatus" aria-live="polite"></span></div>
  <div class="calltl" id="calltl"><div class="tl-head"><span id="tl-title">Tonight, on one line</span><b id="tl-now"></b></div><div class="tl-track" id="tl-track"></div></div>
- <div class="muted" id="memory" style="margin-top:6px;min-height:3em"></div>
+ <div class="muted" id="memory" style="min-height:3em"></div>
  <div class="evolution" id="evolution" style="min-height:140px"></div>
- <div class="muted" id="selfaudit" style="margin-top:8px;min-height:4.5em"></div></div>
+ <div class="muted" id="selfaudit" style="min-height:4.5em"></div></div>
 </div>
 
 <div class="loop" aria-label="How the agent runs itself">
@@ -8821,7 +8834,7 @@ function renderEvolution(evo){
   (i?'<span class="evo-arrow">→</span>':'')+
   `<span class="evo-point" title="${p.source}">${p.time} · <b>${p.score}/100</b> · ${p.decision}</span>`
  ).join('');
- box.innerHTML='<b>Forecast evolution</b> <span class="muted">— how today’s sky has moved since I first logged it</span>'+
+ box.innerHTML='<b class="nb-label">Forecast evolution</b> <span class="muted">— how today’s sky has moved since I first logged it</span>'+
   `<div class="evo-track">${points}</div><div class="muted" style="margin-top:7px"></div>`;
  box.lastElementChild.textContent=evo.summary;
 }
@@ -9025,11 +9038,13 @@ function applyData(j,stale){
     const bi=(j.week||[]).findIndex(d=>d.date===bd.date);
     wb.onclick=()=>{if(bi>=0)previewDay(bi)};
    }}
-  $('memory').textContent=j.memory?'Agent memory — '+j.memory.summary:'';
+  if(j.memory){$('memory').innerHTML='<span class="nb-label">Agent memory</span> — <span></span>';
+   $('memory').lastElementChild.textContent=j.memory.summary;}else $('memory').innerHTML='';
   ['memory','evolution','selfaudit'].forEach(id=>$(id).style.minHeight='0');
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
   AUDIT=j.self_audit||null;
-  $('selfaudit').textContent=AUDIT?'Self-audit — '+AUDIT.summary:'';
+  if(AUDIT){$('selfaudit').innerHTML='<span class="nb-label">Self-audit</span> — <span></span>';
+   $('selfaudit').lastElementChild.textContent=AUDIT.summary;}else $('selfaudit').innerHTML='';
   WEEKPLAN=j.week_plan||null; renderWeekPlan(WEEKPLAN);
   DAWN=j.dawn_patrol||null;
   if(DAWN&&DAWN.tomorrow){const m=DAWN.tomorrow;

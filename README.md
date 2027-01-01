@@ -55,6 +55,26 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- The agent's notebook reads as three entries, not one paragraph: the
+  first screen's memory, forecast-evolution and self-audit lines ran
+  together as small print with only the middle one labelled and
+  divided. Each now gets the same divider and gold label, and the
+  memory line scopes its count honestly ("2 GO evenings in the 3
+  evenings before today") so it reconciles with the nav's journal
+  total, which includes today. Verified with headless-Chromium
+  screenshots at 1280px and 390px on live data; live page/API/health
+  checked after deploy.
+
+- The agent's memory reads as English, not arithmetic: the first screen
+  said "Today is -28 vs Thu 31 Dec (61/100)" and the forecast-evolution
+  line ended "(+0)" — bare signed numbers a judge has to decode. Both
+  now spell the move out ("28 points below Thu 31 Dec", "1 point
+  above", "level with"; "up 13 points" / "down 11 points" / "no
+  change"), singular handled. Verified by exercising both functions
+  across below/level/above and steady/improving/fading branches, local
+  /api/today, and a 1280px headless-Chromium screenshot; live
+  page/API/health checked after deploy.
+
 - The SKIP call's better evening is now one tap away: the first-screen
   "Better bet" tile (e.g. Mon 4 Jan · 80/100) previews that day's full
   plan in place, and its leave time is labelled with the weekday
