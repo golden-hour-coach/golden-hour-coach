@@ -6661,6 +6661,13 @@ def week_summary(d):
     pg = d.get("peak_glow") or {}
     out["peak_glow"] = {"offset_minutes": pg.get("offset_minutes"),
                         "peak_time": pg.get("peak_time")}
+    # Name + ride only (never coordinates): the after-hours call card
+    # shows tomorrow's provisional spot from the summary, so a judge
+    # landing late sees where, not just when.
+    sp = d.get("spot") or {}
+    if sp.get("name"):
+        out["spot"] = {"name": sp["name"],
+                       "ride_minutes": sp.get("ride_minutes")}
     for name in _WEEK_BADGES:
         v = d.get(name)
         if isinstance(v, dict):
@@ -9030,9 +9037,13 @@ function applyData(j,stale){
     el.onclick=go;
     el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}}});
    const cw=$('callwhereText');
-   if(cw)cw.innerHTML=tm?'Spot is re-picked at the <b>12:30</b> check':
+   if(cw)cw.innerHTML=tm?(t.spot?
+     (dec==='SKIP'?'If passing tomorrow: ':'Provisional spot: ')+
+     '<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+
+     ' min ride</span> — re-picked at tomorrow’s <b>12:30</b> check':
+     'Spot is re-picked at the <b>12:30</b> check'):
     (dec==='SKIP'?'If passing: ':'Head to ')+'<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+' min ride</span>';
-   if(cw&&!tm)cw.querySelector('b').textContent=t.spot.name;
+   if(cw&&t.spot)cw.querySelector('b').textContent=t.spot.name;
    const tb=$('trybtn');
    if(tb){tb.disabled=!!VISITOR;tb.textContent=VISITOR?'✓ Showing your sky' :'Use my location';}
    renderCallTimeline(t,dec,j.location?j.location.timezone:null);

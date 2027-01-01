@@ -55,6 +55,15 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- After-hours call names tomorrow's spot: the rolled-to-tomorrow
+  call card gave score, sunset, leave-by and bearing but withheld
+  the where — "Spot is re-picked at the 12:30 check" — even though
+  the plan below already ranked tomorrow's spots. Week summaries now
+  carry the spot name and ride minutes (never coordinates), and the
+  call card reads "Provisional spot: Lakeside east shore · 30 min
+  ride — re-picked at tomorrow's 12:30 check" (SKIP evenings: "If
+  passing tomorrow: …"), so a late-landing judge sees the whole
+  plan in one screen and still knows the pick is provisional.
 - After-hours page agrees with itself: once tonight's window ends
   the call card rolls to tomorrow, and now the detail cards follow
   (tomorrow's full day auto-loads) instead of leaving a closed
