@@ -6302,8 +6302,33 @@ def agent_call(days):
         # once — as the week's-best chip (GO/MAYBE) or the Better bet /
         # Leave then facts (SKIP) — so repeating it in the reasoning
         # line put the same date and score twice in the first screen.
+    # After tonight's window ends the dashboard and /briefing.txt roll
+    # to tomorrow; the JSON call must not leave an agent consumer acting
+    # on a stale decision for an evening already gone. Tonight's call
+    # stays as-is (backwards compatible) and next_call carries
+    # tomorrow's, so a consumer can switch without re-deriving it.
+    try:
+        passed = datetime.now(timezone.utc) > datetime.fromisoformat(
+            t["best_end_iso"])
+    except (KeyError, TypeError, ValueError):
+        passed = False
+    next_call = None
+    if passed and len(days) > 1:
+        n = days[1]
+        n_decision = ("GO" if n["score"] >= 60 else
+                      "MAYBE" if n["score"] >= 40 else "SKIP")
+        if (n.get("storm") or {}).get("veto"):
+            n_decision = "SKIP"
+        next_call = {"date": n["date"], "decision": n_decision,
+                     "score": n["score"], "sunset": n["sunset"],
+                     "leave_by": n["leave_by"],
+                     "best_window": n["best_window"],
+                     "compass_degrees": n["compass_degrees"],
+                     "compass": n["compass"]}
     return {"decision": decision, "headline": headline, "detail": detail.strip(),
-            "limiting_factor": weak, "better_day": better}
+            "limiting_factor": weak, "better_day": better,
+            "for_date": t["date"], "window_passed": passed,
+            "next_call": next_call}
 
 def human_day(iso):
     """'2027-01-04' -> 'Mon 4 Jan' — dates a judge reads at a glance,
@@ -9166,8 +9191,13 @@ async function scanCities(btn){
   const r=await fetch('/api/today?'+new URLSearchParams({lat,lon,tz,label}));
   if(!r.ok)throw new Error(label);
   const j=await r.json();
-  return {label,score:j.today.score,sunset:j.today.sunset,date:j.today.date,
-          call:j.agent_call?j.agent_call.decision:''};
+  // A city whose window already ended (Sydney, Tokyo late in the day)
+  // shows tomorrow's call, not a stale verdict for a sunset already gone.
+  const nc=(j.agent_call&&j.agent_call.window_passed)?j.agent_call.next_call:null;
+  return nc?{label,score:nc.score,sunset:nc.sunset,date:nc.date,
+             call:nc.decision+' tomorrow'}
+           :{label,score:j.today.score,sunset:j.today.sunset,date:j.today.date,
+             call:j.agent_call?j.agent_call.decision:''};
  }));
  const rows=settled.filter(s=>s.status==='fulfilled').map(s=>s.value)
                    .sort((a,b)=>b.score-a.score);
@@ -9179,7 +9209,7 @@ async function scanCities(btn){
    `<div class="cityrow${i===0?' best':''}"><span class="cityname">${i===0?'🏆 ':''}${c.label}</span>`+
    `<span class="bar"><i style="width:${c.score}%"></i></span>`+
    `<span class="citymeta"><b>${c.score}</b>/100 · ${c.call} · 🌇 ${c.sunset}</span></div>`).join('')+
-   `<p class="muted" style="margin:10px 0 0">Best sky tonight: <b>${rows[0].label}</b> (${rows[0].score}/100, sunset ${rows[0].sunset} local, ${rows[0].date}).`+
+   `<p class="muted" style="margin:10px 0 0">Best sky in the scan: <b>${rows[0].label}</b> (${rows[0].score}/100, sunset ${rows[0].sunset} local, ${rows[0].date}).`+
    (failed?` ${failed} ${failed===1?'city':'cities'} could not be scored this time.`:'')+'</p>';
  }
  btn.disabled=false; btn.textContent='🔭 Scan again';
@@ -9834,7 +9864,9 @@ LLMS_TXT = """# Golden Hour Coach
   leave-by and best-window times, spot, plan steps, phrase, deep-dive
   watches: moon, planets, aurora, ISS, mirror water, smoke haze, first
   stars) plus the week as light summaries. Add ?day=0..6 for one
-  forecast day in full.
+  forecast day in full. agent_call carries for_date and
+  window_passed; once tonight's window ends, agent_call.next_call
+  holds tomorrow's decision so you never act on a stale call.
 - GET /api/today?lat=<lat>&lon=<lon>&tz=<IANA tz>&label=<name> - same
   assessment for any place. Coordinates are used for that one forecast
   only: never stored, never journalled. Round them to ~1 km first.

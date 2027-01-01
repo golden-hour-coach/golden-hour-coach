@@ -55,6 +55,18 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- JSON call rolls to tomorrow too: the dashboard and /briefing.txt
+  already switched to tomorrow once tonight's window ended, but
+  /api/today's agent_call still reported tonight's stale decision
+  (e.g. SKIP 32/100 hours after its window, while tomorrow was GO
+  70/100) — an agent consumer had no signal not to act on it.
+  agent_call now carries for_date and window_passed, and after the
+  window ends next_call holds tomorrow's decision/score/sunset/
+  leave-by/bearing (thunderstorm veto included); tonight's fields
+  are unchanged for compatibility. The four-city scan uses next_call
+  for cities whose sunset already passed. Verified by exercising
+  agent_call in passed/ahead/storm branches locally and on the live
+  /api/today after deploy.
 - Plain-text briefing rolls to tomorrow too: the dashboard call card
   already switched to tomorrow once tonight's window ended, but
   /briefing.txt kept telling late readers (agents, widgets, curl) to
