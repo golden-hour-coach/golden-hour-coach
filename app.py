@@ -6256,7 +6256,8 @@ def agent_call(days):
     """The agent's one-line decision for today, with its reasoning — and,
     on a poor day, the better day this week it would save the trip for."""
     t = days[0]
-    best = max(days, key=lambda d: d["score"])
+    upcoming = _upcoming_days(days)
+    best = max(upcoming, key=lambda d: d["score"])
     weak = max(PART_MAX, key=lambda k: PART_MAX[k] - t["score_parts"][k])
     if t["score"] >= 80:
         decision, headline = "GO", "Drop what you're doing — this is the evening."
@@ -6540,6 +6541,41 @@ def dawn_patrol(days):
             "tonight_score": ts, "tonight_sunset": tonight["sunset"],
             "tomorrow": dawn}
 
+def _upcoming_days(days, now=None):
+    """Evenings whose best window has not ended yet.
+
+    The call card, briefing, JSON call and share card already roll to
+    tomorrow once tonight's window closes; the week-level picks must
+    do the same, or the agent can name an evening already gone as its
+    primary, its week's best, or a calendar GO that the feed itself
+    (which drops past events) will never deliver. A day with no
+    parseable window end counts as upcoming — never hide a sky on a
+    data glitch — and if every evening has ended the full list is
+    returned rather than an empty plan."""
+    now = now or datetime.now(timezone.utc)
+    upcoming = []
+    for d in days:
+        try:
+            ended = now > datetime.fromisoformat(d["best_end_iso"])
+        except (KeyError, TypeError, ValueError):
+            ended = False
+        if not ended:
+            upcoming.append(d)
+    return upcoming or list(days)
+
+def _dawn_ahead(d, now=None):
+    """True while a day's sunrise event is still deliverable: the
+    calendar feed drops events whose end (sunrise + 17 min) has
+    passed, so the advertised GO-sunrise count must drop them too —
+    this morning's dawn included. Unparseable sunrise counts as
+    ahead, same never-hide-a-sky rule as _upcoming_days."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        end = datetime.fromisoformat(d["sunrise_iso"]) + timedelta(minutes=17)
+    except (KeyError, TypeError, ValueError):
+        return True
+    return end > now
+
 def week_plan(days):
     """Plan the week, not just tonight: rank all 7 evenings by a
     risk-adjusted score (headline score minus half its ± uncertainty, so a
@@ -6583,7 +6619,7 @@ def week_plan(days):
                     f"{ranked[0]['score']}/100, is a glance-from-the-window sky.")
     else:
         strategy = "rest week"
-        headline = ("A rest week: no evening in the next 7 clears even "
+        headline = ("A rest week: no evening ahead clears even "
                     "passing-by level. The agent keeps watching.")
     picks = [r for r in (primary, backup) if r]
     effort = sum(2 * r["ride_minutes"] for r in picks)
@@ -6619,7 +6655,8 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
         d["photo_tips"] = photo_tips(d)
         d["kit"] = kit_list(d)
         d["briefing"] = briefing(d)
-    best = max(days, key=lambda d: d["score"])
+    upcoming = _upcoming_days(days)
+    best = max(upcoming, key=lambda d: d["score"])
     # Complete today's Plan C with what only the week view knows:
     # tomorrow's dawn score and the week's best evening.
     if len(days) > 1 and today.get("contingency"):
@@ -6642,7 +6679,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
                 "practise the phrase, and let the agent keep watching.")
     home = (lat, lon, tz_name) == (LAT, LON, TZ_NAME)
     return {"today": today, "week": days, "agent_call": agent_call(days),
-            "week_plan": week_plan(days),
+            "week_plan": week_plan(upcoming),
             "dawn_patrol": dawn_patrol(days),
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
@@ -6651,9 +6688,11 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "best_day": {"date": best["date"], "score": best["score"]},
             "calendar_feed": {
                 "path": "/feed.ics", "threshold": 60,
-                "go_sunsets": sum(1 for d in days if d["score"] >= 60),
-                "go_sunrises": sum(1 for d in days
-                                   if (d.get("dawn") or {}).get("score", 0) >= 60),
+                "go_sunsets": sum(1 for d in upcoming if d["score"] >= 60),
+                "go_sunrises": sum(
+                    1 for d in days
+                    if (d.get("dawn") or {}).get("score", 0) >= 60
+                    and _dawn_ahead(d)),
                 "note": ("Subscribe once and only GO golden hours (score 60+) "
                          "appear in your calendar; the feed refreshes itself "
                          "as forecasts change.")},

@@ -55,6 +55,18 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Week picks stop naming evenings already gone: the call card,
+  briefing, JSON call and share card already rolled to tomorrow
+  after tonight's window closed, but the week planner, `best_day`
+  and the calendar-feed GO counts still ranked all 7 evenings —
+  tonight could be named the week's primary/best hours after it
+  ended, and the advertised GO count could include a sunset (or
+  this morning's sunrise) the feed itself drops as past. Week-level
+  picks now consider only evenings whose best window has not ended
+  (a missing window end never hides a sky), and the sunrise count
+  uses the feed's own sunrise+17min end. Verified with synthetic
+  passed/ahead/missing/all-ended cases and on the live API after
+  deploy.
 - Demo video one tap from the page: the footer linked the source,
   briefing and agent guide but not the 81-second demo video, so a
   judge landing on the demo had no path to it. The footer now
