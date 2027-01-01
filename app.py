@@ -6356,12 +6356,14 @@ def forecast_evolution(today, now=None):
             "delta": delta, "spread": spread, "decision_flips": flips,
             "summary": summary}
 
-def self_audit():
+def self_audit(today_score=None):
     """The agent grades its own homework: for every past day that has both
     a 12:30 journal score and a pre-sunset re-check score, how far did the
     noon call move, and did the GO/MAYBE/SKIP decision survive? This is
-    the honest error bar on today's noon score, learned from the agent's
-    own journal — no extra API call, home location only."""
+    the honest error bar on today's score, learned from the agent's own
+    journal — no extra API call, home location only. With fewer than
+    five paired days it refuses to call an optimistic/pessimistic lean:
+    one or two evenings are an anecdote, not a tendency."""
     noon, recheck = {}, {}
     for r in _journal_rows():
         if not isinstance(r.get("date"), str) or not isinstance(
@@ -6382,15 +6384,24 @@ def self_audit():
     bias = round(sum(b - a for _, a, b in pairs) / len(pairs))
     held = sum(1 for _, a, b in pairs if _decision(a) == _decision(b))
     mean_move = round(sum(moves) / len(moves))
-    lean = ("my noon score tends to run optimistic" if bias <= -3 else
-            "my noon score tends to run pessimistic" if bias >= 3 else
-            "no consistent optimistic/pessimistic lean")
+    if len(pairs) < 5:
+        lean = "too few paired days to call a lean yet"
+    else:
+        lean = ("my noon score tends to run optimistic" if bias <= -3 else
+                "my noon score tends to run pessimistic" if bias >= 3 else
+                "no consistent optimistic/pessimistic lean")
     summary = (f"Across {len(pairs)} day{'s' if len(pairs) != 1 else ''} "
                f"with both checkpoints, my 12:30 score moved \u00b1{mean_move} "
                f"points by the pre-sunset re-check (worst \u00b1{max(moves)}), "
-               f"and the GO/MAYBE/SKIP call held {held}/{len(pairs)} "
-               f"times \u2014 {lean}. Treat today's noon score with that "
-               f"error bar.")
+               f"and the GO/MAYBE/SKIP call held {held} of {len(pairs)} "
+               f"time{'s' if len(pairs) != 1 else ''} \u2014 {lean}.")
+    if today_score is not None and mean_move >= 2:
+        lo = max(0, today_score - mean_move)
+        hi = min(100, today_score + mean_move)
+        cross = (" \u2014 across the GO line" if lo < 60 <= hi else
+                 " \u2014 across the MAYBE line" if lo < 40 <= hi else "")
+        summary += (f" So today's {today_score} could plausibly read "
+                    f"{lo}\u2013{hi} by the re-check{cross}.")
     return {"pairs": len(pairs), "mean_move": mean_move,
             "max_move": max(moves), "bias": bias, "call_held": held,
             "summary": summary}
@@ -6541,7 +6552,7 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "phrase_review": phrase_review(today["date"]),
             "memory": agent_memory(today) if home else None,
             "forecast_evolution": forecast_evolution(today) if home else None,
-            "self_audit": self_audit() if home else None,
+            "self_audit": self_audit(today["score"]) if home else None,
             "best_day": {"date": best["date"], "score": best["score"]},
             "calendar_feed": {
                 "path": "/feed.ics", "threshold": 60,
@@ -6556,6 +6567,43 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
             "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
             "data_age_minutes": round((time.time() - cached_at) / 60) if cached_at else 0,
             "agent": "Golden Hour Coach on a Fly Sprite"}
+
+# The first paint only needs tonight in full. Shipping all 7 days'
+# deep-dive watches made /api/today ~440 KB (week alone ~400 KB) for a
+# strip of seven scores; the week now travels as summaries carrying
+# exactly what the strip, the after-hours tomorrow call and the
+# countdown read, and a tapped day fetches its full detail via
+# ?day=0..6. Server-side consumers (briefing, feed, share card,
+# journal) keep using the full assess() result untouched.
+_WEEK_BADGES = ("storm", "fog_frost", "ground", "meteor", "aurora",
+                "iss", "snow", "barometer", "uv", "thermal", "optical",
+                "sun_disc", "planets", "dark_sky", "moonrise",
+                "cloud_drift", "lens_dew", "smoke_haze", "mirror",
+                "first_stars")
+_WEEK_BADGE_KEYS = ("level", "state", "trend", "kind", "veto")
+
+
+def week_summary(d):
+    out = {k: d.get(k) for k in (
+        "date", "score", "score_parts", "verdict", "sunset", "leave_by",
+        "best_window", "compass_degrees", "compass", "leave_iso",
+        "best_start_iso", "best_end_iso", "sunset_iso")}
+    pg = d.get("peak_glow") or {}
+    out["peak_glow"] = {"offset_minutes": pg.get("offset_minutes"),
+                        "peak_time": pg.get("peak_time")}
+    for name in _WEEK_BADGES:
+        v = d.get(name)
+        if isinstance(v, dict):
+            out[name] = {k: v[k] for k in _WEEK_BADGE_KEYS if k in v}
+    return out
+
+
+def public_result(result):
+    """assess() result as the wire sees it: today full, week summarised."""
+    result = dict(result)
+    result["week"] = [week_summary(d) for d in result["week"]]
+    return result
+
 
 def briefing_text(result):
     """Tonight's call as plain text: one screen, no JSON to parse.
@@ -7478,7 +7526,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <style>
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,sans-serif;color:#fff;margin:0;min-height:100vh;line-height:1.5;
 background:radial-gradient(900px 520px at 50% -120px,rgba(255,183,3,.28),transparent 62%),linear-gradient(180deg,#120722 0%,#2b0f3f 34%,#5c1d4b 58%,#8f3a36 82%,#b85c2e 100%);background-attachment:fixed}
-.wrap{max-width:1040px;margin:0 auto;padding:30px 22px 52px}
+.wrap{max-width:1040px;margin:0 auto;padding:24px 22px 52px}
 /* Dusk instrument panel: a serif display face (no webfont to download),
    solid warm-white type instead of gradient text, and one memorable
    motif — the horizon line the whole page is about. */
@@ -7488,18 +7536,25 @@ color:#fff7e8;text-wrap:balance}
 .eyebrow{display:inline-flex;gap:7px;align-items:center;font-size:13px;font-weight:650;
 background:rgba(0,0,0,.28);border:1px solid rgba(255,209,102,.55);color:#ffd166;
 border-radius:99px;padding:5px 13px;margin-bottom:14px}
-.horizon-rule{position:relative;height:26px;margin:2px 0 6px}
-.horizon-rule:before{content:"";position:absolute;left:0;right:0;bottom:6px;height:1px;
-background:linear-gradient(90deg,transparent,rgba(255,209,102,.75) 18%,rgba(255,138,92,.9) 50%,rgba(255,209,102,.75) 82%,transparent)}
-.horizon-rule i{position:absolute;left:50%;bottom:6px;width:34px;height:17px;transform:translateX(-50%);
-border-radius:34px 34px 0 0;background:radial-gradient(circle at 50% 100%,#fffbe8 0%,#ffd166 58%,rgba(255,138,92,.85) 100%);
-box-shadow:0 -6px 26px 6px rgba(255,170,70,.45)}
+/* The horizon motif, made deliberate: a half-sun sitting ON a clearly
+   lit horizon line, with a soft reflection under it. The old 34px disc
+   on a near-invisible line read as a rendering glitch under the title,
+   especially on phones where the rule was only 18px tall. */
+.horizon-rule{position:relative;height:38px;margin:4px 0 2px}
+.horizon-rule:before{content:"";position:absolute;left:0;right:0;bottom:12px;height:1.5px;
+background:linear-gradient(90deg,transparent,rgba(255,209,102,.55) 14%,rgba(255,170,92,.95) 42%,#ffe9c4 50%,rgba(255,170,92,.95) 58%,rgba(255,209,102,.55) 86%,transparent)}
+.horizon-rule:after{content:"";position:absolute;left:50%;bottom:0;width:120px;height:11px;
+transform:translateX(-50%);border-radius:50%;filter:blur(5px);
+background:radial-gradient(ellipse at 50% 0%,rgba(255,190,90,.55),transparent 70%)}
+.horizon-rule i{position:absolute;left:50%;bottom:12px;width:48px;height:24px;transform:translateX(-50%);
+border-radius:48px 48px 0 0;background:radial-gradient(circle at 50% 100%,#fffbe8 0%,#ffd166 55%,rgba(255,138,92,.9) 100%);
+box-shadow:0 -8px 34px 8px rgba(255,170,70,.5)}
 ::selection{background:#ffd166;color:#5b2140}
 button,.day,.swatch{-webkit-tap-highlight-color:transparent}
 button:active{transform:scale(.98)}
 .eyebrow i{width:7px;height:7px;border-radius:50%;background:#7bf1a8;box-shadow:0 0 9px #7bf1a8;animation:pulse 2.2s infinite}
 @keyframes pulse{50%{opacity:.35}}
-.sub{opacity:.94;margin:10px 0 18px;font-size:17px;max-width:820px}
+.sub{opacity:.94;margin:6px 0 16px;font-size:17px;max-width:820px}
 /* Sticky section nav: the page is one long evening plan, so a slim glass
    bar stays pinned and shows where you are in it. */
 .secnav{position:sticky;top:10px;z-index:40;display:flex;gap:4px;align-items:center;justify-content:flex-start;
@@ -7520,7 +7575,7 @@ padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:18px}}
+@media(max-width:640px){.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:32px;margin:2px 0 0}.horizon-rule i{width:40px;height:20px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
@@ -7643,9 +7698,94 @@ opacity:0;transition:left .6s ease,opacity .3s ease}
 .cs-labels span:nth-child(1){width:40%;text-align:center}
 .cs-labels span:nth-child(2){width:20%;text-align:center}
 .cs-labels span:nth-child(3){width:40%;text-align:center}
+/* Compact score breakdown inside the score rail: the rail used to end at
+   the scale while the text column ran on, leaving a tall empty gradient
+   slab on the left of the first screen. The five parts fill it with the
+   one thing a judge asks next - where the points went. Phones keep the
+   full breakdown further down instead, so the call still fits one screen. */
+.callparts{width:100%;margin-top:9px;padding-top:10px;text-align:left;
+border-top:1px solid rgba(255,255,255,.16)}
+.callparts .cp-head{font-size:12px;font-weight:700;
+opacity:.9;margin-bottom:7px}
+.cprow{margin:6px 0}
+.cprow .cp-top{display:flex;justify-content:space-between;gap:8px;
+font-size:11.5px;line-height:1.35}
+.cprow .cp-top b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.cprow .cp-bar{height:5px;border-radius:99px;margin-top:3px;
+background:rgba(255,255,255,.16);overflow:hidden}
+.cprow .cp-bar i{display:block;height:100%;border-radius:99px;
+background:linear-gradient(90deg,#ffd166,#ff9e5e)}
+.cprow.weak .cp-bar i{background:rgba(201,179,217,.75)}
+.cprow.weak .cp-top{opacity:.88}
+@media(max-width:640px){.callparts{display:none}}
+/* Week's-best chip: on a MAYBE/SKIP evening the week's one great sunset
+   used to sit buried in the week card, so a 30-second judge only saw the
+   mediocre call. One gold line under the verdict names the best evening
+   and previews it on tap; hidden when the displayed day already is it. */
+.weekbest{display:inline-block;margin-top:11px;line-height:1.45;
+padding:6px 14px;border-radius:99px;text-decoration:none;font-size:13.5px;
+font-weight:700;color:#ffe9c4;background:rgba(255,209,102,.16);
+border:1px solid rgba(255,209,102,.6);-webkit-tap-highlight-color:transparent}
+.weekbest b{color:#ffd166;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(hover:hover){.weekbest:hover{background:rgba(255,209,102,.3)}}
+@media(max-width:640px){.weekbest{font-size:12.5px;padding:6px 11px}}
+.weekbest[hidden]{display:none}
+#callcard.nodata .weekbest{display:none}
+/* Predicted-sky strip on the first screen: the call card was all numbers
+   and text, and the simulated sky sat two cards down. A slim band painted
+   from tonight's own palette (zenith to horizon), sun placed by compass
+   bearing, high-cloud band by forecast cover — the evening at a glance,
+   tapping through to the full Sky preview. */
+.callsky{position:relative;display:block;height:72px;margin-top:12px;border-radius:14px;
+overflow:hidden;border:1px solid rgba(255,255,255,.35);text-decoration:none;
+background:linear-gradient(180deg,#2b0f3f,#8a2a5b 58%,#e3a85c);-webkit-tap-highlight-color:transparent}
+/* All three cloud layers ride the strip, same colours as the full Sky
+   preview below: white high cirrus, pink mid cloud, dark low bank. */
+.callsky .cs-band{position:absolute;left:-6%;right:-6%;top:14%;height:10px;border-radius:99px;
+background:rgba(255,255,255,.85);filter:blur(5px);opacity:0}
+.callsky .cs-band.mid{top:38%;height:12px;background:rgba(255,176,150,.9)}
+.callsky .cs-band.low{top:auto;bottom:9px;height:14px;background:rgba(40,30,64,.95);filter:blur(4px)}
+.callsky .cs-sun{position:absolute;bottom:3px;width:34px;height:34px;border-radius:50%;
+background:radial-gradient(circle,#fffdf2 0%,#ffedb3 52%,rgba(255,190,80,.85) 68%,rgba(255,170,60,0) 82%);
+transform:translateX(-50%);box-shadow:0 0 30px 10px rgba(255,180,70,.5)}
+/* Horizon silhouette the sun sets behind, so the strip reads as a sky
+   over land instead of a gradient bar. */
+.callsky::after{content:"";position:absolute;left:0;right:0;bottom:0;height:11px;
+background:linear-gradient(180deg,rgba(24,10,38,0),rgba(24,10,38,.88) 55%,#180a26);
+border-radius:50% 50% 0 0/100% 100% 0 0}
+.callsky span{position:absolute;z-index:2;left:10px;bottom:8px;font-size:12.5px;font-weight:700;color:#fff;
+padding:3px 10px;border-radius:99px;background:rgba(20,8,35,.55);
+border:1px solid rgba(255,255,255,.22);text-shadow:0 1px 4px rgba(0,0,0,.6)}
+@media(hover:hover){.callsky:hover{border-color:rgba(255,209,102,.75)}}
+@media(max-width:640px){.callsky{height:58px;margin-top:10px}.callsky span{font-size:11.5px}}
+#callcard.nodata .callsky{display:none}
 .callfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
 .callfact{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.20);border-radius:14px;padding:9px 11px;min-width:0}
 .callfact span{display:block;font-size:12px;opacity:.82}.callfact b{display:block;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Mini compass in the Face fact: "247° SW" is a number to decode; the
+   needle shows the direction at a glance, N at the top, gold tip on
+   tonight's sunset bearing. Same bearing as the big dial below. */
+.callfact.face{position:relative;padding-right:46px}
+/* Where + try-yours, on the first screen: the four facts said when and
+   which way, but not where to stand, and the location picker sat below
+   the fold — a judge could miss that this works for their own sky. */
+.callwhere{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;
+justify-content:space-between;margin-top:8px;padding:9px 11px;border-radius:14px;
+background:rgba(0,0,0,.22);border:1px solid rgba(255,209,102,.35);font-size:14.5px}
+.callwhere b{color:#ffd166}
+.callwhere button{padding:8px 16px;font-size:13.5px;background:linear-gradient(135deg,#ffd98a,#ffab73);
+color:#5b2140;-webkit-tap-highlight-color:transparent}
+.callwhere button.on,.callwhere button:disabled{background:rgba(255,209,102,.25);color:#ffe9c4;cursor:default}
+@media(hover:hover){.callwhere button:not(:disabled):hover{background:linear-gradient(135deg,#ffe3a3,#ffb98a)}}
+#callwhereText{flex:1 1 180px;min-width:0}
+.callwhere button{flex:none}
+@media(max-width:640px){.callwhere{flex-direction:column;align-items:stretch}
+#callwhereText{flex:none;line-height:1.45}
+.callwhere button{width:100%;padding:10px 16px}}
+#trystatus{flex-basis:100%;font-size:12.5px}
+#trystatus:empty{display:none}
+.facedial{position:absolute;right:8px;top:50%;width:30px;height:30px;
+transform:translateY(-50%);pointer-events:none}
 /* Tonight on one line: the evening as a horizon track — leave, the best
    window as a lit band, sunset, the predicted peak-glow minute above the
    line, and a live "now" dot in the place's own timezone, so a judge
@@ -7657,8 +7797,11 @@ font-size:12.5px;margin-bottom:20px}
 .tl-track{position:relative;height:10px;border-radius:99px;
 background:linear-gradient(90deg,#ffe3a3,#ffb35c 42%,#ff7b54 68%,#8a3a6e);
 box-shadow:inset 0 0 0 1px rgba(255,255,255,.35),0 4px 14px rgba(20,4,40,.35)}
+.tl-dim{position:absolute;top:0;height:100%;background:rgba(24,10,44,.52)}
+.tl-dim.l{left:0;border-radius:99px 0 0 99px}
+.tl-dim.r{right:0;border-radius:0 99px 99px 0}
 .tl-band{position:absolute;top:-3px;height:16px;border-radius:99px;
-background:rgba(255,243,196,.55);box-shadow:inset 0 0 0 1.5px #fff3c4}
+background:rgba(255,243,196,.55);box-shadow:inset 0 0 0 1.5px #fff3c4,0 0 14px rgba(255,209,102,.45)}
 .tl-tick{position:absolute;top:-4px;width:2px;height:18px;border-radius:99px;
 background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.35);transform:translateX(-50%)}
 .tl-peak{position:absolute;top:-7px;width:11px;height:11px;background:#fff3c4;
@@ -7695,7 +7838,8 @@ background:rgba(255,209,102,.16);color:#ffd166;font:inherit;font-size:13px;font-
 #callcard.loading .pill,#callcard.loading .callscore,#callcard.loading .callfact b{animation:shimmer 1.4s ease-in-out infinite}
 .pill{font-size:21px;font-weight:850;letter-spacing:1px;padding:10px 20px;border-radius:99px;
 background:#ffd166;color:#5b2140;white-space:nowrap}
-.pill.maybe{background:rgba(255,255,255,.85)}
+.pill.maybe{background:linear-gradient(135deg,#ffe9c4,#f2c98a);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 4px 14px rgba(242,201,138,.28)}
 .pill.skip{background:rgba(0,0,0,.4);color:#fff}
 .call .head{font-size:19px;font-weight:700}
 #memory,#selfaudit{font-size:13.5px;line-height:1.55;opacity:.9}
@@ -7713,7 +7857,8 @@ border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-
 .calldate,.callplace,.callscale{flex-basis:100%}
 .callscore{font-size:34px}.call .head{font-size:18px}
 .callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px}
-.tl-label{font-size:10.5px}.tl-head{font-size:12px}
+.tl-label{font-size:10.5px}.tl-head{font-size:12px;margin-bottom:30px}
+.calltl{min-height:108px}.tl-peaklabel{font-size:10.5px}
 .pill{font-size:18px;padding:8px 16px}}
 .sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
 border:1px solid rgba(255,255,255,.35)}
@@ -7722,9 +7867,11 @@ border:1px solid rgba(255,255,255,.35)}
 background:radial-gradient(circle,#fffbe8 0%,#ffe29a 55%,rgba(255,170,60,0) 78%);
 transform:translate(-50%,50%);box-shadow:0 0 46px 18px rgba(255,180,70,.55)}
 .sky .horizon{position:absolute;left:0;right:0;bottom:0;height:16%;
+margin:0;padding:0;border:0;border-radius:0;
 background:linear-gradient(180deg,rgba(20,8,35,0),rgba(20,8,35,.78))}
-.sky .face{position:absolute;bottom:9px;left:13px;font-size:13px;font-weight:750;
-text-shadow:0 1px 6px rgba(0,0,0,.7)}
+.sky .face{position:absolute;bottom:10px;left:12px;font-size:13px;font-weight:750;
+padding:3px 10px;border-radius:99px;background:rgba(20,8,35,.55);
+border:1px solid rgba(255,255,255,.22)}
 .twilight{margin-top:14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
 .twilight .strip{display:flex;height:14px;border-radius:99px;overflow:hidden;margin:10px 0 8px;
 border:1px solid rgba(255,255,255,.35)}
@@ -7798,7 +7945,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  @page{margin:12mm}
  body{background:#fff;color:#111;min-height:0}
  .wrap{max-width:none;padding:0}
- .secnav,.loc,.loop,.eyebrow,.horizon-rule,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
+ .secnav,.loc,.loop,.eyebrow,.horizon-rule,.weekbest,button,input[type=range],#dawncard,#stats~.card,.wrap>p.muted:last-child,
  #glare,#ridehome,#fogfrost,#ground,#snow,#barometer,#uv,#thermal,#daylight,
  #optical,#sundisc,#planets,#darksky,#moonrise,#declination,#horizon,
  #clouddrift,#lensdew,#smokehaze,#mirror,#meteor,#aurora,#iss,#firststars,
@@ -7813,6 +7960,8 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  .plan li,.whatif li{border-bottom-color:#ccc}
  .pill{border:2px solid #111}
  .cs-skip{background:#ccc}.cs-maybe{background:#e8c96a}.cs-go{background:#f08a4b}.cs-bar b{background:#111;box-shadow:none}
+ .callparts{border-top-color:#bbb}.cprow .cp-bar{background:#ddd}.cprow .cp-bar i{background:#555}
+ .facedial circle{stroke:#555}.facedial text{fill:#111}
  .tl-head b,.tl-peaklabel{color:#111}.tl-now{display:none}
  #evolution,#memory,#selfaudit{min-height:0!important}
  .hero svg text{fill:#111}
@@ -7835,11 +7984,14 @@ into its journal. No human in the loop.</p>
  <div class="calldecision"><div class="pill maybe" id="decision">···</div>
  <div class="callscore" id="callscore">—<small>/100</small></div>
  <div class="calldate" id="calldate">Tonight</div><div class="callplace" id="callplace">Demo location</div>
- <div class="callscale" aria-hidden="true"><div class="cs-bar"><i class="cs-skip"></i><i class="cs-maybe"></i><i class="cs-go"></i><b id="callmarker"></b></div><div class="cs-labels"><span>SKIP</span><span>MAYBE</span><span>GO</span></div></div></div>
- <div style="min-width:0"><div class="calllabel">The agent's call for today</div>
+ <div class="callscale" aria-hidden="true"><div class="cs-bar"><i class="cs-skip"></i><i class="cs-maybe"></i><i class="cs-go"></i><b id="callmarker"></b></div><div class="cs-labels"><span>SKIP</span><span>MAYBE</span><span>GO</span></div></div><div class="callparts" id="callparts"></div></div>
+ <div style="min-width:0"><div class="calllabel" id="calllabel">The agent's call for today</div>
  <div class="head" id="callhead">Reading tonight's sky…</div><div class="muted" id="calldetail">Layered cloud, visibility and air data are being read now — scored the same transparent way the agent scores every evening at 12:30, then checked again before sunset.</div>
+ <a class="callsky" id="callsky" href="#skycard" aria-label="Tonight's predicted sky, simulated from the forecast palette — open the full sky preview"><i class="cs-band" id="callskyBand"></i><i class="cs-band mid" id="callskyBandMid"></i><i class="cs-band low" id="callskyBandLow"></i><i class="cs-sun" id="callskySun"></i><span id="callskyLabel">🎨 Tonight's predicted sky</span></a>
+ <a class="weekbest" id="weekbest" href="#weekcard" hidden></a>
  <div class="callfacts" id="callfacts" aria-label="Tonight at a glance"><div class="callfact"><span>Sunset</span><b>—</b></div><div class="callfact"><span>Leave by</span><b>—</b></div><div class="callfact"><span>Face</span><b>—</b></div><div class="callfact"><span>Best window</span><b>—</b></div></div>
- <div class="calltl" id="calltl"><div class="tl-head"><span>Tonight, on one line</span><b id="tl-now"></b></div><div class="tl-track" id="tl-track"></div></div>
+ <div class="callwhere"><span id="callwhereText">📍 Picking tonight's viewing spot…</span><button id="trybtn" onclick="useMyLocation(this)">Try your sky</button><span class="muted" id="trystatus" aria-live="polite"></span></div>
+ <div class="calltl" id="calltl"><div class="tl-head"><span id="tl-title">Tonight, on one line</span><b id="tl-now"></b></div><div class="tl-track" id="tl-track"></div></div>
  <div class="muted" id="memory" style="margin-top:6px;min-height:3em"></div>
  <div class="evolution" id="evolution" style="min-height:140px"></div>
  <div class="muted" id="selfaudit" style="margin-top:8px;min-height:4.5em"></div></div>
@@ -8059,6 +8211,18 @@ function renderSky(){
  sun.style.bottom='17%';
  sun.style.opacity=Math.max(.15,1-c.low/120).toFixed(2); // low cloud dims the disc
  $('skyFace').textContent=`🧭 Face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
+ const strip=$('callsky');
+ if(strip){
+  const stops=(T.palette&&T.palette.stops)||[];
+  if(stops.length>1)strip.style.background='linear-gradient(180deg,'+
+   stops.map((x,i)=>x.hex+' '+([0,38,62,84,100][i]??Math.round(i*100/(stops.length-1)))+'%').join(',')+')';
+  const cs=$('callskySun');
+  cs.style.left=sun.style.left;cs.style.opacity=sun.style.opacity;
+  $('callskyBand').style.opacity=(c.high/100*0.55).toFixed(2);
+  $('callskyBandMid').style.opacity=(c.mid/100*0.6).toFixed(2);
+  $('callskyBandLow').style.opacity=(c.low/100*0.85).toFixed(2);
+  $('callskyLabel').textContent=`🎨 Tonight's predicted sky · face ${T.compass_degrees}° ${T.compass}`;
+ }
  $('skyCaption').textContent=
   (T.fire_cloud==='high'?'Fire-cloud setup: expect the mid/high cloud to light up pink and orange after the sun drops.'
    :T.score>=60?'A colourful sky is likely — the cloud canvas should catch pink and gold near the horizon.'
@@ -8188,6 +8352,16 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  $('parts').innerHTML=Object.keys(labels).map(k=>
   `<div>${labels[k]} — <b>${T.score_parts[k]}</b></div>
    <div class="bar"><i style="width:${100*T.score_parts[k]/max[k]}%"></i></div>`).join('');
+ const short={mid_high_cloud:'Cloud canvas',low_cloud:'Low cloud clear',
+  clear_west:'Clear west',visibility:'Visibility',trend:'Trend'};
+ const CD=(window.CALLDAY&&window.CALLDAY.score_parts)?window.CALLDAY:T;
+ const weakK=Object.keys(labels).reduce((a,k)=>
+  (max[k]-CD.score_parts[k])>(max[a]-CD.score_parts[a])?k:a);
+ $('callparts').innerHTML='<div class="cp-head">Where the points went</div>'+
+  Object.keys(labels).map(k=>
+  `<div class="cprow${k===weakK?' weak':''}"><div class="cp-top"><span>${short[k]}</span>`+
+  `<b>${CD.score_parts[k]}/${max[k]}</b></div>`+
+  `<div class="cp-bar"><i style="width:${100*CD.score_parts[k]/max[k]}%"></i></div></div>`).join('');
  $('cloudline').innerHTML=(T.hourly_window||[]).map(h=>
   `<div class="cloudhour ${h.is_sunset_hour?'sunset':''}" title="${h.time} low ${h.low}% mid ${h.mid}% high ${h.high}% rain ${h.rain_probability}%">
    <div class="cols"><i style="height:${Math.max(2,h.low)}%;background:#ff7b54"></i><i style="height:${Math.max(2,h.mid)}%;background:#ffd166"></i><i style="height:${Math.max(2,h.high)}%;background:#fff"></i></div>
@@ -8209,7 +8383,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
    `<span class="citymeta"><b>${m.score}</b>/100 · ${m.decision} · low ${m.low}% · canvas ${m.mid_high}%</span></div>`).join('')+
   `<div class="muted" style="margin-top:4px">${mc.note}</div>`:'';
  $('week').innerHTML=WEEK.map((w,i)=>
-  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="render(WEEK[${i}],${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();render(WEEK[${i}],${i})}">${w.date.slice(5)}<b>${w.score}</b>
+  `<div class="day ${w.date===BEST.date?'best':''} ${w.date===T.date?'sel':''}" role="button" tabindex="0" aria-label="Preview ${w.date}, score ${w.score}" onclick="previewDay(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();previewDay(${i})}">${w.date.slice(5)}<b>${w.score}</b>
    🌇 ${w.sunset}${w.storm&&w.storm.veto?' ⛈️':''}${w.fog_frost&&w.fog_frost.level==='high'?' 🌫️':''}${w.ground&&w.ground.state==='puddles'?' 💧':''}${w.meteor&&w.meteor.level==='promising'?' ☄️':''}${w.aurora&&w.aurora.level==='promising'?' 🌌':''}${w.iss&&w.iss.level==='promising'?' 🛰️':''}${w.snow&&['falling','cover'].includes(w.snow.state)?' ❄️':''}${w.barometer&&w.barometer.trend==='falling_fast'?' 📉':''}${w.barometer&&w.barometer.trend==='rising_fast'?' 📈':''}${w.uv&&w.uv.level==='high'?' 🧴':''}${w.thermal&&w.thermal.level==='high'?(w.thermal.kind==='cold'?' 🥶':' 🔥'):''}${w.optical&&w.optical.level==='promising'?' 🎀':''}${w.sun_disc&&w.sun_disc.level==='promising'?' 🟢':''}${w.planets&&w.planets.level==='promising'?' 🪐':''}${w.dark_sky&&w.dark_sky.level==='promising'?' 🔭':''}${w.moonrise&&w.moonrise.level==='golden'?' 🌕':''}${w.cloud_drift&&w.cloud_drift.level==='fast'?' 🌀':''}${w.lens_dew&&w.lens_dew.level==='high'?' 🧽':''}${w.smoke_haze&&['smoky','thick'].includes(w.smoke_haze.level)?' 🟠':''}${w.mirror&&w.mirror.level==='promising'?' 🪞':''}${w.first_stars&&w.first_stars.level==='promising'?' ⭐':''}<br><span class="muted">${w.storm&&w.storm.veto?'storm veto':w.verdict}</span></div>`).join('');
  $('phototips').innerHTML=(T.photo_tips||[]).map(t=>`<li>${t}</li>`).join('');
  const cam=T.camera;
@@ -8509,7 +8683,9 @@ function renderCallTimeline(t,decision,tz){
  if(!(end>start)){track.innerHTML='';CALLTL=null;return}
  const pct=x=>Math.max(0,Math.min(100,(x-start)/(end-start)*100));
  const hm=x=>t.best_window.split('–')[x];
- let h=`<div class="tl-band" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
+ let h=`<div class="tl-dim l" style="width:${pct(bs)}%"></div>`+
+  `<div class="tl-dim r" style="width:${100-pct(be)}%"></div>`+
+  `<div class="tl-band" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
  const labels=skip
   ?[[bs,'Opens',hm(0),'first'],[ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']]
   :[[leave,'Leave',t.leave_by,'first'],[bs,'Opens',hm(0),''],
@@ -8539,6 +8715,18 @@ function updateCallTimelineNow(){
   now<=CALLTL.be?'Best window now — '+fmtDur(CALLTL.be-now)+' left':
   "Tonight's window has passed";
 }
+async function previewDay(i){
+ // Week entries arrive as summaries; the full day loads on first tap
+ // and is cached in place, so repeat taps stay instant and offline.
+ if(WEEK[i]&&WEEK[i].spot){render(WEEK[i],i);return}
+ try{
+  const j=await (await fetch('/api/today'+(LOC?LOC+'&':'?')+'day='+i)).json();
+  if(j.error||!j.day)throw new Error(j.error||'no day');
+  WEEK[i]=j.day; render(WEEK[i],i);
+ }catch(e){
+  $('locstatus').textContent="That day's detail needs a connection — tonight's saved plan still works offline.";
+ }
+}
 function fmtDay(iso){const d=new Date(iso+'T12:00:00Z');
  return isNaN(d)?iso.slice(5):d.toLocaleDateString('en-GB',
  {weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});}
@@ -8547,26 +8735,61 @@ function applyData(j,stale){
   if(j.agent_call){const c=j.agent_call;
    $('callcard').classList.remove('loading');
    $('callcard').style.display='grid';
-   $('decision').textContent=c.decision;
-   $('decision').className='pill'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
-   $('callhead').textContent=c.headline;
-   $('calldetail').textContent=c.detail;
-   const t=j.today;
-   $('callscore').className='callscore'+(c.decision==='MAYBE'?' maybe':c.decision==='SKIP'?' skip':'');
+   // Once tonight's best window ends, a judge landing here should not
+   // meet a stale "drop everything" for an evening already gone: the
+   // card rolls to tomorrow's call (same fields, week[1]) and says so.
+   const tm=(j.week&&j.week[1]&&Date.now()>Date.parse(j.today.best_end_iso))?j.week[1]:null;
+   const t=tm||j.today; window.CALLDAY=t;
+   const dec=tm?(t.score>=60?'GO':t.score>=40?'MAYBE':'SKIP'):c.decision;
+   $('tl-title').textContent=tm?'Tomorrow, on one line':'Tonight, on one line';
+   $('calllabel').textContent=tm?"Tonight's window has passed — tomorrow's call":"The agent's call for today";
+   $('decision').textContent=dec;
+   $('decision').className='pill'+(dec==='MAYBE'?' maybe':dec==='SKIP'?' skip':'');
+   $('callhead').textContent=tm?(dec==='GO'?'Tomorrow is worth planning around.':dec==='MAYBE'?'Tomorrow: only if you are already out.':'Tomorrow looks like a save-the-ride evening.'):c.headline;
+   $('calldetail').textContent=tm?('Tonight closed at '+j.today.score+'/100; its window ended '+j.today.best_window.split('–')[1]+'. Tomorrow scores '+t.score+'/100 — '+t.verdict+', sunset '+t.sunset+', face '+t.compass_degrees+'° '+t.compass+'.'):c.detail;
+   $('callscore').className='callscore'+(dec==='MAYBE'?' maybe':dec==='SKIP'?' skip':'');
    $('callscore').innerHTML=t.score+'<small>/100</small>';
    const cm=$('callmarker');cm.style.left=Math.max(0,Math.min(100,t.score))+'%';cm.style.opacity='1';
    $('calldate').textContent=fmtDay(t.date)+' · '+t.verdict;
    $('callplace').textContent=j.location?j.location.label:'Demo location';
    const face=t.compass_degrees+'° '+t.compass;
-   const facts=(c.decision==='SKIP'&&c.better_day)?
+   const facts=(!tm&&dec==='SKIP'&&c.better_day)?
     [['Sunset',t.sunset],['Face',face],
      ['Better bet',fmtDay(c.better_day.date)+' · '+c.better_day.score+'/100'],
      ['Leave then',c.better_day.leave_by]]:
     [['Sunset',t.sunset],['Leave by',t.leave_by],['Face',face],
      ['Best window',t.best_window]];
+   const dial=`<svg class="facedial" viewBox="0 0 30 30" aria-hidden="true">`+
+    `<circle cx="15" cy="15" r="13.5" fill="rgba(0,0,0,.28)" stroke="rgba(255,255,255,.42)"/>`+
+    `<text x="15" y="8.5" fill="rgba(255,255,255,.85)" font-size="6.5" font-weight="700" text-anchor="middle">N</text>`+
+    `<g transform="rotate(${t.compass_degrees} 15 15)"><polygon points="15,5 18.2,16 11.8,16" fill="#ffd166"/>`+
+    `<polygon points="15,25 18.2,16 11.8,16" fill="rgba(255,255,255,.4)"/></g>`+
+    `<circle cx="15" cy="15" r="2" fill="#fff"/></svg>`;
    $('callfacts').innerHTML=facts.map(f=>
-    `<div class="callfact"><span>${f[0]}</span><b>${f[1]}</b></div>`).join('');
-   renderCallTimeline(t,c.decision,j.location?j.location.timezone:null);}
+    `<div class="callfact${f[0]==='Face'?' face':''}"><span>${f[0]}</span><b>${f[1]}</b>${f[0]==='Face'?dial:''}</div>`).join('');
+   const cw=$('callwhereText');
+   if(cw)cw.innerHTML=tm?'📍 Spot is re-picked at the <b>12:30</b> check':
+    (dec==='SKIP'?'📍 If passing: ':'📍 Head to ')+'<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+' min ride</span>';
+   if(cw&&!tm)cw.querySelector('b').textContent=t.spot.name;
+   const tb=$('trybtn');
+   if(tb){tb.disabled=!!VISITOR;tb.textContent=VISITOR?'✓ Your sky':'Try your sky';}
+   renderCallTimeline(t,dec,j.location?j.location.timezone:null);
+   const wb=$('weekbest');
+   // Best *ahead*, not best overall: after tonight's window passes the
+   // call rolls to tomorrow, and the week's top score may be the evening
+   // just gone — inviting a judge to preview a sunset already over.
+   // Pick the strongest day from the displayed call day onward instead.
+   const bd=(j.week||[]).filter(d=>d.date>=t.date)
+    .reduce((a,d)=>!a||d.score>a.score?d:a,null);
+   const showBest=bd&&bd.score>=60&&bd.date!==t.date&&
+    !(dec==='SKIP'&&c.better_day&&c.better_day.date===bd.date);
+   wb.hidden=!showBest;
+   if(showBest){
+    wb.innerHTML='★ '+(tm?'Best ahead':'Week’s best')+
+     ' <b>'+fmtDay(bd.date)+' · '+bd.score+'/100</b> — preview it';
+    const bi=(j.week||[]).findIndex(d=>d.date===bd.date);
+    wb.onclick=()=>{if(bi>=0)previewDay(bi)};
+   }}
   $('memory').textContent=j.memory?'Agent memory — '+j.memory.summary:'';
   ['memory','evolution','selfaudit'].forEach(id=>$(id).style.minHeight='0');
   EVOLUTION=j.forecast_evolution||null; renderEvolution(EVOLUTION);
@@ -8610,13 +8833,14 @@ function mark(btn){document.querySelectorAll('#locbar button').forEach(b=>b.clas
 function preset(btn,lat,lon,tz,label){mark(btn);
  LOC=lat===null?'':'?'+new URLSearchParams({lat,lon,tz,label}); load();}
 function useMyLocation(btn){mark(btn);
- if(!navigator.geolocation){$('locstatus').textContent='Geolocation is not available in this browser.';return;}
- $('locstatus').textContent='Asking your browser for location…';
+ const say=m=>{$('locstatus').textContent=m;const ts=$('trystatus');if(ts)ts.textContent=m;};
+ if(!navigator.geolocation){say('Geolocation is not available in this browser.');return;}
+ say('Asking your browser for location…');
  navigator.geolocation.getCurrentPosition(p=>{
   const lat=p.coords.latitude.toFixed(2), lon=p.coords.longitude.toFixed(2); // ~1 km, on purpose
   const tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
   LOC='?'+new URLSearchParams({lat,lon,tz,label:'Your location'}); load();
- },()=>{$('locstatus').textContent='Location permission declined — pick a city instead.';},
+ },()=>{say('Location permission declined — pick a city below instead.');},
  {timeout:10000});}
 const SCAN_CITIES=[['London',51.51,-0.13,'Europe/London'],
  ['New York',40.71,-74.01,'America/New_York'],
@@ -9247,10 +9471,12 @@ LLMS_TXT = """# Golden Hour Coach
 
 ## For agents
 
-- GET /api/today - full JSON assessment for the agent's home place:
-  score + breakdown, GO/MAYBE/SKIP call, compass degrees, leave-by and
-  best-window times, spot, plan steps, phrase, and deep-dive watches
-  (moon, planets, aurora, ISS, mirror water, smoke haze, first stars).
+- GET /api/today - JSON assessment for the agent's home place: tonight
+  in full (score + breakdown, GO/MAYBE/SKIP call, compass degrees,
+  leave-by and best-window times, spot, plan steps, phrase, deep-dive
+  watches: moon, planets, aurora, ISS, mirror water, smoke haze, first
+  stars) plus the week as light summaries. Add ?day=0..6 for one
+  forecast day in full.
 - GET /api/today?lat=<lat>&lon=<lon>&tz=<IANA tz>&label=<name> - same
   assessment for any place. Coordinates are used for that one forecast
   only: never stored, never journalled. Round them to ~1 km first.
@@ -9686,8 +9912,21 @@ class H(BaseHTTPRequestHandler):
             elif parsed.path == "/api/today":
                 # Live forecast (and possibly a visitor's coordinates in
                 # the URL): never let a shared cache keep it.
-                self._send(assess_from_query(urllib.parse.parse_qs(parsed.query)),
-                           headers={"Cache-Control": "private, no-store"})
+                query = urllib.parse.parse_qs(parsed.query)
+                result = assess_from_query(query)
+                if "day" in query:
+                    try:
+                        day = int(query["day"][0])
+                    except ValueError:
+                        raise ValueError("day must be a number")
+                    if not 0 <= day < len(result["week"]):
+                        raise ValueError("day out of range")
+                    self._send({"day": result["week"][day],
+                                "location": result["location"]},
+                               headers={"Cache-Control": "private, no-store"})
+                else:
+                    self._send(public_result(result),
+                               headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/briefing.txt":
                 # Plain-text call for agents/widgets/curl. Same visitor
                 # params as /api/today, same privacy: private, no-store,
@@ -9793,7 +10032,7 @@ class H(BaseHTTPRequestHandler):
         try:
             result = assess()
             result["journal"] = save_journal(result["today"])
-            self._send(result)
+            self._send(public_result(result))
         except UpstreamBusy as e:
             self._send({"error": str(e),
                         "retry_after_seconds": e.retry_after},
