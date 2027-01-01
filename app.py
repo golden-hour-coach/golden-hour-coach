@@ -7406,17 +7406,37 @@ gQBYEAgEwIJAIBAACwKBQAAsCAQCYEEgEMgA8/8DjE2PmYw5B3gAAAAASUVORK5CYII=
 """)
 
 
-def share_svg(result, day_index=0):
+def share_svg(result, day_index=None):
     """A 1200x630 share card for one day, drawn from the same forecast:
     gradient saturates with the score, cloud bands track the layers, the
-    sun sits at the compass direction. No coordinates ever appear on it."""
+    sun sits at the compass direction. No coordinates ever appear on it.
+
+    With no day named it follows the dashboard/briefing rollover: once
+    tonight's window ends the default card is tomorrow's call, not a
+    stale leave-by for an evening already gone. An explicit day=0..6
+    still draws exactly that day. The pill honours the thunderstorm
+    veto like every other surface — a card must never say GO into a
+    storm the agent itself vetoed."""
+    if day_index is None:
+        day_index = 0
+        try:
+            if (len(result["week"]) > 1 and datetime.now(timezone.utc)
+                    > datetime.fromisoformat(
+                        result["week"][0]["best_end_iso"])):
+                day_index = 1
+        except (KeyError, TypeError, ValueError):
+            pass
     t = result["week"][day_index]
     s = t["score"] / 100
     def mix(a, b):
         return "rgb(%s)" % ",".join(str(round(a[i] + (b[i] - a[i]) * s)) for i in range(3))
     c = t["clouds"]
     sun_x = round(120 + 960 * max(0, min(1, (t["compass_degrees"] - 180) / 120)))
-    decision = "GO" if t["score"] >= 60 else "MAYBE" if t["score"] >= 40 else "SKIP"
+    storm_veto = bool((t.get("storm") or {}).get("veto"))
+    decision = ("SKIP" if storm_veto else
+                "GO" if t["score"] >= 60 else
+                "MAYBE" if t["score"] >= 40 else "SKIP")
+    verdict = "Stay in — thunderstorm veto" if storm_veto else t["verdict"]
     label = xml_escape(result["location"]["label"])
     phrase = xml_escape(t["phrase"]["en"][:64])
     return f"""<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" font-family="system-ui,-apple-system,sans-serif">
@@ -7440,7 +7460,7 @@ def share_svg(result, day_index=0):
 <text x="64" y="330" font-size="150" font-weight="850" fill="#ffffff">{t['score']}<tspan font-size="52" opacity=".8">/100</tspan></text>
 <rect x="66" y="362" width="150" height="54" rx="27" fill="#ffd166"/>
 <text x="141" y="399" font-size="28" font-weight="850" text-anchor="middle" fill="#5b2140">{decision}</text>
-<text x="238" y="399" font-size="34" font-weight="700" fill="#ffffff">{xml_escape(t['verdict'])}</text>
+<text x="238" y="399" font-size="34" font-weight="700" fill="#ffffff">{xml_escape(verdict)}</text>
 <text x="64" y="472" font-size="30" fill="#ffffff">Sunset {t['sunset']} · best {xml_escape(t['best_window'])} · face {t['compass_degrees']}° {t['compass']} · leave by {t['leave_by']}</text>
 <text x="64" y="572" font-size="27" font-style="italic" fill="#ffe3a3">🏎️ “{phrase}”</text>
 <text x="64" y="608" font-size="21" fill="#ffffff" opacity=".75">A personal agent on a Fly Sprite · data: Open-Meteo</text>
@@ -9881,6 +9901,9 @@ LLMS_TXT = """# Golden Hour Coach
 - GET /feed.ics - subscribable calendar of GO golden hours only.
   Accepts the same lat/lon/tz/label params; no coordinates in the feed.
 - GET /share.svg?day=0..6 - 1200x630 share card for a forecast day.
+  No day named = the current call: after tonight's window ends it
+  rolls to tomorrow, and the GO/MAYBE/SKIP pill honours the
+  thunderstorm veto.
 - GET /share.png - static 1200x630 link-preview card (og:image).
 - GET /health - {"ok": true, cache_entries, inflight_fetches}.
 - GET /.well-known/agent.json - machine-readable version of this guide.
@@ -10341,12 +10364,16 @@ class H(BaseHTTPRequestHandler):
                                     "public, max-age=86400"})
             elif parsed.path == "/share.svg":
                 query = urllib.parse.parse_qs(parsed.query)
-                try:
-                    day = int(query.get("day", ["0"])[0])
-                except ValueError:
-                    raise ValueError("day must be a number")
-                if not 0 <= day <= 6:
-                    raise ValueError("day out of range")
+                # No day named = the current call (rolls to tomorrow
+                # after tonight's window); explicit day=0..6 is exact.
+                day = None
+                if "day" in query:
+                    try:
+                        day = int(query["day"][0])
+                    except ValueError:
+                        raise ValueError("day must be a number")
+                    if not 0 <= day <= 6:
+                        raise ValueError("day out of range")
                 self._send(share_svg(assess_from_query(query), day),
                            "image/svg+xml; charset=utf-8",
                            headers={"Cache-Control": "public, max-age=300"})

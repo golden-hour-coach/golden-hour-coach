@@ -55,6 +55,17 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Share card agrees with the call: the default `/share.svg` card
+  was the last surface still showing tonight after its window
+  ended (stale score and leave-by), and its GO/MAYBE/SKIP pill
+  ignored the thunderstorm veto — a shared card could say GO into
+  a storm the agent itself had vetoed. With no `day` named the
+  card now rolls to tomorrow like the dashboard, briefing and
+  JSON call (explicit `day=0..6` still draws exactly that day),
+  and a vetoed evening reads SKIP / "Stay in — thunderstorm
+  veto". Verified by exercising share_svg in passed/ahead/
+  explicit-day/storm branches locally and on the live card after
+  deploy.
 - JSON call rolls to tomorrow too: the dashboard and /briefing.txt
   already switched to tomorrow once tonight's window ended, but
   /api/today's agent_call still reported tonight's stale decision
