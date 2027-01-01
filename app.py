@@ -8473,7 +8473,8 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 
 <p class="muted" style="background:rgba(24,10,42,.45);border-radius:14px;padding:10px 14px">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
 <a href="/briefing.txt">plain-text briefing</a> · <a href="/llms.txt">agent guide</a> ·
-<a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a></p>
+<a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a> ·
+<a href="https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n6276lppa22f">demo video</a></p>
 </div>
 <script>
 let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null,BUDGET=null,AUDIT=null;

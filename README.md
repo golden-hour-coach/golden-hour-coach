@@ -55,6 +55,11 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Demo video one tap from the page: the footer linked the source,
+  briefing and agent guide but not the 81-second demo video, so a
+  judge landing on the demo had no path to it. The footer now
+  links the Bluesky post carrying the video. Verified on the live
+  page after deploy.
 - Share card agrees with the call: the default `/share.svg` card
   was the last surface still showing tonight after its window
   ended (stale score and leave-by), and its GO/MAYBE/SKIP pill
