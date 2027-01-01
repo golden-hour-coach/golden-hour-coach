@@ -7717,11 +7717,12 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .card.tour-on{outline:2px solid #ffd166;outline-offset:3px}
 .card{scroll-margin-top:74px}
 .boxproof{display:block;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
+.boxproof[hidden],.tourbox[hidden]{display:none}
 .boxproof b{color:#ffd166}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.tourbtn{order:-1;padding:5px 7px;font-size:12px}.secnav{gap:2px}.secnav a{padding:6px 6px;font-size:12px}.secnav{margin-bottom:10px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:4px 0 10px}h1{font-size:32px}.eyebrow{margin-bottom:8px;font-size:12.5px}.horizon-rule{height:24px;margin:0}.horizon-rule i{width:36px;height:18px}}
+@media(max-width:640px){.tourbtn{order:-1;padding:5px 6px;font-size:11.5px}.secnav{gap:1px;padding:4px}.secnav a{padding:6px 5px;font-size:11.5px}.secnav{margin-bottom:10px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:4px 0 10px}h1{font-size:32px}.eyebrow{margin-bottom:8px;font-size:12.5px}.horizon-rule{height:24px;margin:0}.horizon-rule i{width:36px;height:18px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
@@ -7928,6 +7929,9 @@ border:1px solid rgba(255,255,255,.22);text-shadow:0 1px 4px rgba(0,0,0,.6)}
    needle shows the direction at a glance, N at the top, gold tip on
    tonight's sunset bearing. Same bearing as the big dial below. */
 .callfact.face{position:relative;padding-right:46px}
+.callfact.tap{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.callfact.tap:focus-visible{outline:2px solid #ffd166;outline-offset:2px}
+@media(hover:hover){.callfact.tap:hover{border-color:rgba(255,209,102,.65);background:rgba(255,209,102,.12)}}
 /* Where + try-yours, on the first screen: the four facts said when and
    which way, but not where to stand, and the location picker sat below
    the fold — a judge could miss that this works for their own sky. */
@@ -8976,10 +8980,11 @@ function applyData(j,stale){
    $('calldate').textContent=fmtDay(t.date)+' · '+t.verdict;
    $('callplace').textContent=j.location?j.location.label:'Demo location';
    const face=t.compass_degrees+'° '+t.compass;
+   const bi2=c.better_day?(j.week||[]).findIndex(d=>d.date===c.better_day.date):-1;
    const facts=(!tm&&dec==='SKIP'&&c.better_day)?
     [['Sunset',t.sunset],['Face',face],
-     ['Better bet',fmtDay(c.better_day.date)+' · '+c.better_day.score+'/100'],
-     ['Leave then',c.better_day.leave_by]]:
+     ['Better bet ›',fmtDay(c.better_day.date)+' · '+c.better_day.score+'/100',bi2],
+     ['Leave '+fmtDay(c.better_day.date).split(' ')[0],c.better_day.leave_by]]:
     [['Sunset',t.sunset],['Leave by',t.leave_by],['Face',face],
      ['Best window',t.best_window]];
    const dial=`<svg class="facedial" viewBox="0 0 30 30" aria-hidden="true">`+
@@ -8989,7 +8994,12 @@ function applyData(j,stale){
     `<polygon points="15,25 18.2,16 11.8,16" fill="rgba(255,255,255,.4)"/></g>`+
     `<circle cx="15" cy="15" r="2" fill="#fff"/></svg>`;
    $('callfacts').innerHTML=facts.map(f=>
-    `<div class="callfact${f[0]==='Face'?' face':''}"><span>${f[0]}</span><b>${f[1]}</b>${f[0]==='Face'?dial:''}</div>`).join('');
+    `<div class="callfact${f[0]==='Face'?' face':''}${f[2]>=0?' tap':''}"${f[2]>=0?` role="button" tabindex="0" data-day="${f[2]}" aria-label="Preview the better evening, ${f[1]}"`:''}><span>${f[0]}</span><b>${f[1]}</b>${f[0]==='Face'?dial:''}</div>`).join('');
+   document.querySelectorAll('#callfacts .tap').forEach(el=>{
+    const go=()=>{previewDay(+el.dataset.day);
+     document.getElementById('plancard').scrollIntoView({behavior:'smooth',block:'start'})};
+    el.onclick=go;
+    el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();go()}}});
    const cw=$('callwhereText');
    if(cw)cw.innerHTML=tm?'Spot is re-picked at the <b>12:30</b> check':
     (dec==='SKIP'?'If passing: ':'Head to ')+'<b></b> · <span style="white-space:nowrap">'+t.spot.ride_minutes+' min ride</span>';

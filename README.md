@@ -55,6 +55,16 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- The SKIP call's better evening is now one tap away: the first-screen
+  "Better bet" tile (e.g. Mon 4 Jan · 80/100) previews that day's full
+  plan in place, and its leave time is labelled with the weekday
+  ("Leave Mon 15:08") instead of an ambiguous "Leave then" that read
+  like tonight's. Keyboard-focusable with a visible focus ring; hover
+  styling only on hover-capable pointers. Verified locally with
+  headless-Chromium screenshots at 1280px and 390px plus a DOM check
+  (tile carries role=button, data-day=3); live page/API/health checked
+  after deploy.
+
 - The score ring wears the verdict: the plan card's big ring and its number stayed glowing gold whatever the call, so a SKIP 32/100 sat inside a gold halo directly under a first screen that had already muted that same score to lilac — the ring read as a good score the agent had just vetoed. Ring and number now follow the call-card palette (gold only for GO, warm cream for MAYBE, muted lilac with no glow for SKIP, same 60/40 thresholds), transitioning when a previewed day changes the call, and the print sheet forces both dark on paper. Verified locally with headless-Chromium screenshots at 1280px and 390px on live SKIP data (ring lilac, matching the call card) and a DOM check of the arc's computed stroke; live page/API/health checked after deploy.
 
 - The plan card stops saying the wind twice: the ride-wind line carried its summary ("Mostly crosswind both ways… Gusts to 43 km/h: grip the bars") and the advice list directly below repeated it verbatim whenever gusts or a leave-earlier buffer triggered it — and a storm watch/veto headline echoed the same way. The API keeps both (advice readers still get the warning standalone); the page now filters the echo out of the rendered list. Verified with headless-Chromium screenshots at 1280px locally (advice list ends at the barometer line, wind stated once); live page/API/health checked after deploy.
