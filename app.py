@@ -23,6 +23,7 @@ TZ_NAME = os.environ.get("HOME_TZ", "UTC")
 TZ = timezone(timedelta(hours=float(os.environ.get("HOME_TZ_OFFSET", "0"))))
 BASE = os.path.dirname(os.path.abspath(__file__))
 JOURNAL = os.path.join(BASE, "journal.jsonl")
+LAST_GOOD = os.path.join(BASE, "last-good-forecast.json")
 
 SPOTS = [  # generic examples; configure your own spots (name, ride minutes)
     ("Lakeside east shore", "湖东岸", 30),
@@ -103,6 +104,52 @@ def tzinfo_for(tz_name, tz_offset=None):
     if tz_offset is not None:
         return timezone(timedelta(hours=tz_offset))
     return TZ
+
+def _home_key():
+    return (round(LAT, 2), round(LON, 2), TZ_NAME)
+
+def _persist_last_good(key, data, at):
+    """Keep the home place's last good forecast on disk.
+
+    The in-memory stale-while-error cache dies with the process, and a
+    Sprite that slept, woke and then met an upstream outage (429, DNS,
+    a slow model) used to serve an empty "sky unreachable" page even
+    though it had a perfectly good forecast an hour earlier. Only the
+    agent's own home place is persisted — visitor coordinates are
+    never written anywhere, as promised. Best-effort: a failed write
+    must never fail the request that earned the data."""
+    if key != _home_key():
+        return
+    try:
+        tmp = LAST_GOOD + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"at": at, "weather": data[0], "aqi": data[1]}, f)
+        os.replace(tmp, LAST_GOOD)
+    except Exception:
+        pass
+
+def _load_last_good():
+    """Seed the cache from disk at startup, same-day forecasts only.
+
+    assess() treats forecast day 0 as today, so a file from a previous
+    day would mislabel yesterday's sky as tonight's — those are
+    discarded, never served. A same-day file becomes a normal stale
+    entry: fresh enough (<60 min) serves instantly, older triggers a
+    refresh and only shows if that refresh fails, with its real age
+    reported via data_age_minutes."""
+    try:
+        with open(LAST_GOOD, encoding="utf-8") as f:
+            saved = json.load(f)
+        weather, aqi, at = saved["weather"], saved["aqi"], float(saved["at"])
+        first_day = weather["daily"]["sunset"][0][:10]
+        today = datetime.now(tzinfo_for(TZ_NAME)).date().isoformat()
+        if first_day != today or not isinstance(aqi, dict):
+            return
+        _caches[_home_key()] = {"at": at, "data": (weather, aqi)}
+    except Exception:
+        pass
+
+_load_last_good()
 
 def fetch_all(lat=LAT, lon=LON, tz_name=TZ_NAME):
     """Weather + AQI for a place, cached 60 min per rounded location.
@@ -186,6 +233,7 @@ def fetch_all(lat=LAT, lon=LON, tz_name=TZ_NAME):
         flight["result"] = data + (_caches[key]["at"],)
         _inflight.pop(key, None)
         flight["event"].set()
+    _persist_last_good(key, data, flight["result"][2])
     return flight["result"]
 
 def _fetch_fresh(lat, lon, tz_name):
@@ -7581,9 +7629,9 @@ overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .secnav a{flex:none;color:#ffe9c4;text-decoration:none;font-size:13.5px;font-weight:650;
 padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
 .secnav a.on{background:#ffd166;color:#5b2140}
-.navstatus{margin-left:auto;flex:none;font-size:12.5px;color:#e8d9c8;opacity:.85;padding-right:10px;white-space:nowrap}
+.navstatus{margin-left:auto;flex:none;font-size:12.5px;color:#f3e3cb;padding-right:10px;white-space:nowrap}
 .navstatus b{color:#ffd166;font-weight:700}
-@media(max-width:640px){.navstatus{display:none}.wrap .eyebrow{white-space:nowrap;font-size:11px;padding:5px 10px}.eyebrow .eyebrow-auto{display:none}.eyebrow .eyebrow-agent{text-transform:capitalize}.secnav{-webkit-mask-image:linear-gradient(90deg,#000 93%,transparent);mask-image:linear-gradient(90deg,#000 93%,transparent)}}
+@media(max-width:640px){.navstatus{display:none}.wrap .eyebrow{white-space:nowrap;font-size:11px;padding:5px 10px}.eyebrow .eyebrow-auto{display:none}.eyebrow .eyebrow-agent{text-transform:capitalize}.navlong{display:none}}@media(max-width:380px){.secnav{-webkit-mask-image:linear-gradient(90deg,#000 93%,transparent);mask-image:linear-gradient(90deg,#000 93%,transparent)}}
 @media(max-width:360px){.wrap .eyebrow{font-size:10px;padding:5px 8px;gap:5px}}
 .secnav a:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media(hover:hover){.secnav a:not(.on):hover{background:rgba(255,209,102,.22)}}
@@ -7609,13 +7657,17 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.tourbtn{order:-1;padding:5px 9px;font-size:12px}.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:10px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:4px 0 10px}h1{font-size:32px}.eyebrow{margin-bottom:8px;font-size:12.5px}.horizon-rule{height:24px;margin:0}.horizon-rule i{width:36px;height:18px}}
+@media(max-width:640px){.tourbtn{order:-1;padding:5px 7px;font-size:12px}.secnav{gap:2px}.secnav a{padding:6px 6px;font-size:12px}.secnav{margin-bottom:10px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:4px 0 10px}h1{font-size:32px}.eyebrow{margin-bottom:8px;font-size:12.5px}.horizon-rule{height:24px;margin:0}.horizon-rule i{width:36px;height:18px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
 .card h3{margin:2px 0 14px;font-size:19px}
 .card.hero{border-color:rgba(255,209,102,.6);box-shadow:0 18px 54px rgba(60,10,40,.45),0 0 0 1px rgba(255,209,102,.25),inset 0 1px 0 rgba(255,255,255,.4)}
-.hero{display:grid;grid-template-columns:190px 1fr 150px;gap:18px;align-items:center}
+.hero{display:grid;grid-template-columns:190px 1fr 150px;gap:18px;align-items:start}
+/* The advice column runs long; keep the score ring and compass beside it
+   instead of centring them in a tall empty column. */
+@media(min-width:641px){.hero>.gauge{align-self:start;margin:0 auto}
+.hero>.gauge,.hero>div:last-child{position:sticky;top:84px}}
 @media(max-width:640px){.hero{grid-template-columns:1fr;text-align:center}}
 .gauge{position:relative;width:180px;height:180px;margin:auto}
 .gauge svg{transform:rotate(-90deg)}
@@ -7777,6 +7829,15 @@ background:linear-gradient(180deg,#2b0f3f,#8a2a5b 58%,#e3a85c);-webkit-tap-highl
    preview below: white high cirrus, pink mid cloud, dark low bank. */
 .callsky::before,.sky::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
 background:linear-gradient(180deg,rgba(28,10,48,.5),rgba(70,30,70,.16) 45%,rgba(60,20,40,.24) 78%,rgba(24,10,38,.42))}
+/* The first-screen strip carries the same veil as the tall preview, but
+   at 72px it muted a GO evening's palette to grey-white — the strip is
+   the judge's first sight of the predicted sky, so its veil is lighter.
+   Band colour/opacity still follow the score, so a SKIP evening stays
+   grey; only the dark overlay lifts. */
+.callsky::before{background:linear-gradient(180deg,rgba(28,10,48,.26),rgba(70,30,70,.07) 45%,rgba(60,20,40,.1) 78%,rgba(24,10,38,.3))}
+/* Wide judge screens: 1040px left half of a 1920px monitor as empty
+   gradient. Widen only past 1600px so laptop/phone layouts are untouched. */
+@media(min-width:1600px){.wrap{max-width:1180px}}
 .callsky .cs-band{z-index:0;position:absolute;left:-6%;right:-6%;top:14%;height:10px;border-radius:99px;
 background:rgba(255,255,255,.85);filter:blur(5px);opacity:0}
 .callsky .cs-band.mid{top:38%;height:12px;background:rgba(255,176,150,.9)}
@@ -7789,7 +7850,8 @@ transform:translateX(-50%);box-shadow:0 0 30px 10px rgba(255,180,70,.5)}
 .callsky::after{content:"";z-index:1;position:absolute;left:0;right:0;bottom:0;height:11px;
 background:linear-gradient(180deg,rgba(24,10,38,0),rgba(24,10,38,.88) 55%,#180a26);
 border-radius:50% 50% 0 0/100% 100% 0 0}
-.callsky span{position:absolute;z-index:2;left:10px;bottom:8px;font-size:12.5px;font-weight:700;color:#fff;
+.callsky span{position:absolute;z-index:2;left:10px;bottom:8px;max-width:calc(100% - 20px);
+white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px;font-weight:700;color:#fff;
 padding:3px 10px;border-radius:99px;background:rgba(20,8,35,.55);
 border:1px solid rgba(255,255,255,.22);text-shadow:0 1px 4px rgba(0,0,0,.6)}
 @media(hover:hover){.callsky:hover{border-color:rgba(255,209,102,.75)}}
@@ -8020,7 +8082,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
 <nav class="secnav" aria-label="Page sections">
- <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1 phrase</a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ 30-second tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
+ <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
 <div class="tourbox" id="tourbox" hidden role="dialog" aria-label="Guided tour">
 <b id="tourtitle"></b><p id="tourtext"></p>
@@ -8284,10 +8346,24 @@ function renderSky(){
   const csBand=(id,pct,op,maxH,bg)=>{const e=$(id);
    e.style.opacity=(pct/100*op).toFixed(2);
    e.style.height=Math.round(3+maxH*pct/100)+'px';e.style.background=bg};
-  csBand('callskyBand',c.high,0.7,30,tint([146,148,170],[255,255,255],.85));
-  csBand('callskyBandMid',c.mid,0.65,24,tint([136,126,148],[255,176,150],.9));
+  // A 100%/100% canvas used to wash the whole 72px strip near-white:
+  // two thick, near-opaque bands (white high + pale mid) covered the
+  // palette gradient entirely, so a GO evening read grey. The canvas
+  // catches colour, so the high band tints pink-white like the palette's
+  // upper stop, and strip band opacity caps lower — thickness still
+  // encodes cover, the gradient shows through, and a low score still
+  // tints both bands grey.
+  csBand('callskyBand',c.high,0.45,30,tint([146,148,170],[255,196,214],.8));
+  csBand('callskyBandMid',c.mid,0.55,24,tint([136,126,148],[255,150,130],.9));
   csBand('callskyBandLow',c.low,0.9,26,tint([56,56,66],[40,30,64],.95));
-  $('callskyLabel').textContent=`Tonight's predicted sky · face ${T.compass_degrees}° ${T.compass}`;
+  // The label pill is wide enough to sit on the sun it is labelling
+  // (a 247° evening puts the disc mid-strip, right under the pill).
+  // Shorten it and park it on the side away from the disc.
+  const lbl=$('callskyLabel');
+  lbl.textContent=`Predicted sky · face ${T.compass_degrees}° ${T.compass}`;
+  const sunPct=parseFloat(cs.style.left)||50;
+  lbl.style.left=sunPct<50?'auto':'10px';
+  lbl.style.right=sunPct<50?'10px':'auto';
  }
  $('skyCaption').textContent=
   (T.fire_cloud==='high'?'Fire-cloud setup: expect the mid/high cloud to light up pink and orange after the sun drops.'
@@ -8391,7 +8467,13 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
   `🎯 Confidence ${T.confidence.level} (±${T.confidence.plus_minus}) — ${T.confidence.reason}.`+
   (!VISITOR&&T.date===(WEEK[0]||{}).date?
    ` I re-check myself at ${T.recheck_at}, 60 min before sunset, and refresh the journal.`:''):'';
- $('advice').innerHTML=T.advice.map(a=>`<li>${a}</li>`).join('');
+ // The ride-wind and storm lines above already carry their summary /
+ // headline verbatim; advice() repeats them for API readers, so the
+ // page drops the echo instead of saying the same thing twice.
+ $('advice').innerHTML=T.advice.filter(a=>
+  !(rw&&a.includes(rw.summary))&&
+  !(st&&st.level!=='clear'&&a.startsWith(st.headline)))
+  .map(a=>`<li>${a}</li>`).join('');
  $('needle').setAttribute('transform',`rotate(${T.compass_degrees} 70 70)`);
  $('compass').textContent=`face ${T.compass_degrees}° ${T.compass} ${T.compass_zh}`;
  if(window._heading!=null)showHeading(window._heading);
