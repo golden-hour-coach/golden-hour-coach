@@ -1721,8 +1721,13 @@ def spot_options(score, wind, rain, aqi_value, visibility_km, chosen):
                 fit += 8
             elif score < 70 and name == "Wetland boardwalk":
                 fit += 10
+        # Fit is shown as a 0–100 bar, so keep it on that scale: stacked
+        # penalties could otherwise print -110 (or 101 on a perfect
+        # evening) beside a percentage bar. Margin/gap below are then
+        # computed from the same numbers the visitor sees.
         ranked.append({"name": name, "name_zh": name_zh,
-                       "ride_minutes": ride, "fit": round(fit),
+                       "ride_minutes": ride,
+                       "fit": max(0, min(100, round(fit))),
                        "tradeoff": tradeoff, "wins_when": wins_when,
                        "chosen": name == chosen[0]})
     ranked.sort(key=lambda x: -x["fit"])
@@ -6245,8 +6250,10 @@ def agent_call(days):
     if best["date"] != t["date"] and best["score"] >= t["score"] + 15:
         better = {"date": best["date"], "score": best["score"],
                   "sunset": best["sunset"], "leave_by": best["leave_by"]}
-        detail += (f" Better bet: {human_day(best['date'])} scores {best['score']}/100"
-                   f" — leave by {best['leave_by']} that day.")
+        # Not appended to detail: the call card already shows this day
+        # once — as the week's-best chip (GO/MAYBE) or the Better bet /
+        # Leave then facts (SKIP) — so repeating it in the reasoning
+        # line put the same date and score twice in the first screen.
     return {"decision": decision, "headline": headline, "detail": detail.strip(),
             "limiting_factor": weak, "better_day": better}
 
@@ -7576,7 +7583,8 @@ padding:6px 13px;border-radius:99px;-webkit-tap-highlight-color:transparent}
 .secnav a.on{background:#ffd166;color:#5b2140}
 .navstatus{margin-left:auto;flex:none;font-size:12.5px;color:#e8d9c8;opacity:.85;padding-right:10px;white-space:nowrap}
 .navstatus b{color:#ffd166;font-weight:700}
-@media(max-width:640px){.navstatus{display:none}.wrap .eyebrow{white-space:nowrap;font-size:11px;padding:5px 10px}.eyebrow em{display:none}.secnav{-webkit-mask-image:linear-gradient(90deg,#000 93%,transparent);mask-image:linear-gradient(90deg,#000 93%,transparent)}}
+@media(max-width:640px){.navstatus{display:none}.wrap .eyebrow{white-space:nowrap;font-size:11px;padding:5px 10px}.eyebrow .eyebrow-auto{display:none}.eyebrow .eyebrow-agent{text-transform:capitalize}.secnav{-webkit-mask-image:linear-gradient(90deg,#000 93%,transparent);mask-image:linear-gradient(90deg,#000 93%,transparent)}}
+@media(max-width:360px){.wrap .eyebrow{font-size:10px;padding:5px 8px;gap:5px}}
 .secnav a:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media(hover:hover){.secnav a:not(.on):hover{background:rgba(255,209,102,.22)}}
 /* 30-second tour: the page is long and its best proof (the journal) sits
@@ -7601,7 +7609,7 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
-@media(max-width:640px){.tourbtn{order:-1;padding:5px 9px;font-size:12px}.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:12px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:6px 0 12px}h1{font-size:32px}.eyebrow{margin-bottom:10px;font-size:12.5px}.horizon-rule{height:32px;margin:2px 0 0}.horizon-rule i{width:40px;height:20px}}
+@media(max-width:640px){.tourbtn{order:-1;padding:5px 9px;font-size:12px}.secnav a{padding:6px 8px;font-size:12px}.secnav{margin-bottom:10px}.wrap{padding:14px 14px 42px}.loop{display:flex;overflow-x:auto;padding-bottom:6px;scrollbar-width:none}.loop::-webkit-scrollbar{display:none}.loop div{flex:0 0 68%}.sub{font-size:15px;line-height:1.45;margin:4px 0 10px}h1{font-size:32px}.eyebrow{margin-bottom:8px;font-size:12.5px}.horizon-rule{height:24px;margin:0}.horizon-rule i{width:36px;height:18px}}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
@@ -7754,7 +7762,7 @@ font-weight:700;color:#ffe9c4;background:rgba(255,209,102,.16);
 border:1px solid rgba(255,209,102,.6);-webkit-tap-highlight-color:transparent}
 .weekbest b{color:#ffd166;font-variant-numeric:tabular-nums;white-space:nowrap}
 @media(hover:hover){.weekbest:hover{background:rgba(255,209,102,.3)}}
-@media(max-width:640px){.weekbest{font-size:12.5px;padding:6px 11px}}
+@media(max-width:640px){.weekbest{font-size:11.5px;padding:6px 9px}}
 .weekbest[hidden]{display:none}
 #callcard.nodata .weekbest{display:none}
 /* Predicted-sky strip on the first screen: the call card was all numbers
@@ -7767,23 +7775,25 @@ overflow:hidden;border:1px solid rgba(255,255,255,.35);text-decoration:none;
 background:linear-gradient(180deg,#2b0f3f,#8a2a5b 58%,#e3a85c);-webkit-tap-highlight-color:transparent}
 /* All three cloud layers ride the strip, same colours as the full Sky
    preview below: white high cirrus, pink mid cloud, dark low bank. */
-.callsky .cs-band{position:absolute;left:-6%;right:-6%;top:14%;height:10px;border-radius:99px;
+.callsky::before,.sky::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+background:linear-gradient(180deg,rgba(28,10,48,.5),rgba(70,30,70,.16) 45%,rgba(60,20,40,.24) 78%,rgba(24,10,38,.42))}
+.callsky .cs-band{z-index:0;position:absolute;left:-6%;right:-6%;top:14%;height:10px;border-radius:99px;
 background:rgba(255,255,255,.85);filter:blur(5px);opacity:0}
 .callsky .cs-band.mid{top:38%;height:12px;background:rgba(255,176,150,.9)}
 .callsky .cs-band.low{top:auto;bottom:9px;height:14px;background:rgba(40,30,64,.95);filter:blur(4px)}
-.callsky .cs-sun{position:absolute;bottom:3px;width:34px;height:34px;border-radius:50%;
+.callsky .cs-sun{z-index:1;position:absolute;bottom:3px;width:34px;height:34px;border-radius:50%;
 background:radial-gradient(circle,#fffdf2 0%,#ffedb3 52%,rgba(255,190,80,.85) 68%,rgba(255,170,60,0) 82%);
 transform:translateX(-50%);box-shadow:0 0 30px 10px rgba(255,180,70,.5)}
 /* Horizon silhouette the sun sets behind, so the strip reads as a sky
    over land instead of a gradient bar. */
-.callsky::after{content:"";position:absolute;left:0;right:0;bottom:0;height:11px;
+.callsky::after{content:"";z-index:1;position:absolute;left:0;right:0;bottom:0;height:11px;
 background:linear-gradient(180deg,rgba(24,10,38,0),rgba(24,10,38,.88) 55%,#180a26);
 border-radius:50% 50% 0 0/100% 100% 0 0}
 .callsky span{position:absolute;z-index:2;left:10px;bottom:8px;font-size:12.5px;font-weight:700;color:#fff;
 padding:3px 10px;border-radius:99px;background:rgba(20,8,35,.55);
 border:1px solid rgba(255,255,255,.22);text-shadow:0 1px 4px rgba(0,0,0,.6)}
 @media(hover:hover){.callsky:hover{border-color:rgba(255,209,102,.75)}}
-@media(max-width:640px){.callsky{height:58px;margin-top:10px}.callsky span{font-size:11.5px}}
+@media(max-width:640px){.callsky{height:50px;margin-top:8px}.callsky span{font-size:11.5px}.weekbest{margin-top:8px}.callfacts{margin-top:10px}}
 #callcard.nodata .callsky{display:none}
 .callfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
 .callfact{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.20);border-radius:14px;padding:9px 11px;min-width:0}
@@ -7828,6 +7838,11 @@ box-shadow:inset 0 0 0 1px rgba(255,255,255,.35),0 4px 14px rgba(20,4,40,.35)}
 .tl-dim.r{right:0;border-radius:0 99px 99px 0}
 .tl-band{position:absolute;top:-3px;height:16px;border-radius:99px;
 background:rgba(255,243,196,.55);box-shadow:inset 0 0 0 1.5px #fff3c4,0 0 14px rgba(255,209,102,.45)}
+/* A SKIP evening's window is still timed, but it must not glow like the
+   prize: grey-lilac, no halo, peak diamond to match. */
+.tl-band.muted{background:rgba(196,188,214,.28);box-shadow:inset 0 0 0 1.5px rgba(214,206,232,.75)}
+.tl-peak.muted{background:#cfc8e2;border-color:#4a4266}
+.tl-peaklabel.muted{color:#cfc8e2}
 .tl-tick{position:absolute;top:-4px;width:2px;height:18px;border-radius:99px;
 background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.35);transform:translateX(-50%)}
 .tl-peak{position:absolute;top:-7px;width:11px;height:11px;background:#fff3c4;
@@ -7878,8 +7893,8 @@ border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-
    full height of the text column, leaving a tall empty slab with the
    score stranded at the bottom and the fact boxes too narrow for the
    best-window times. Decision becomes a horizontal strip on top. */
-@media(max-width:640px){.call{grid-template-columns:1fr;gap:11px;padding:14px}
-.calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:4px;padding:11px 12px}
+@media(max-width:640px){.call{grid-template-columns:1fr;gap:9px;padding:12px}
+.calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:4px;padding:9px 12px}
 .calldate,.callplace,.callscale{flex-basis:100%}
 .callscore{font-size:34px}.call .head{font-size:18px}
 .callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px}
@@ -7888,14 +7903,14 @@ border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-
 .pill{font-size:18px;padding:8px 16px}}
 .sky{position:relative;height:190px;border-radius:18px;overflow:hidden;
 border:1px solid rgba(255,255,255,.35)}
-.sky .band{position:absolute;left:-6%;right:-6%;border-radius:99px;filter:blur(7px)}
-.sky .sun-disc{position:absolute;width:56px;height:56px;border-radius:50%;
+.sky .band{z-index:0;position:absolute;left:-6%;right:-6%;border-radius:99px;filter:blur(7px)}
+.sky .sun-disc{z-index:1;position:absolute;width:56px;height:56px;border-radius:50%;
 background:radial-gradient(circle,#fffbe8 0%,#ffe29a 55%,rgba(255,170,60,0) 78%);
 transform:translate(-50%,50%);box-shadow:0 0 46px 18px rgba(255,180,70,.55)}
-.sky .horizon{position:absolute;left:0;right:0;bottom:0;height:16%;
+.sky .horizon{z-index:1;position:absolute;left:0;right:0;bottom:0;height:16%;
 margin:0;padding:0;border:0;border-radius:0;
 background:linear-gradient(180deg,rgba(20,8,35,0),rgba(20,8,35,.78))}
-.sky .face{position:absolute;bottom:10px;left:12px;font-size:13px;font-weight:750;
+.sky .face{z-index:2;position:absolute;bottom:10px;left:12px;font-size:13px;font-weight:750;
 padding:3px 10px;border-radius:99px;background:rgba(20,8,35,.55);
 border:1px solid rgba(255,255,255,.22)}
 .twilight{margin-top:14px;border-top:1px solid rgba(255,255,255,.22);padding-top:12px}
@@ -7998,7 +8013,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 }
 </style>
 <div class="wrap">
-<div class="eyebrow"><i></i> Autonomous agent on a Fly Sprite<span id="proof"></span></div>
+<div class="eyebrow"><i></i><span><span class="eyebrow-auto">Autonomous </span><span class="eyebrow-agent">agent</span> on a Fly Sprite<span id="proof"></span></span></div>
 <h1>Golden Hour Coach</h1>
 <div class="horizon-rule" aria-hidden="true"><i></i></div>
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
@@ -8232,11 +8247,19 @@ function renderSky(){
  $('sky').style.background='linear-gradient(180deg,'+
   mix([72,86,112],[34,14,80],s)+' 0%,'+mix([126,130,140],[168,42,91],s)+' 52%,'+
   mix([172,168,158],[247,140,60],s)+' 82%,'+mix([150,140,128],[255,196,86],s)+' 100%)';
+ // Band thickness encodes cover too, not just opacity: a 97% sheet is a
+ // deep layer, 20% is a wisp — fixed-height bands read as the same sky.
  const band=(id,top,h,rgba,pct)=>{const e=$(id);
-  e.style.cssText=`top:${top}%;height:${h}px;background:${rgba};opacity:${(pct/100).toFixed(2)}`};
- band('bandHigh',10,26,'rgba(255,255,255,.85)',c.high);
- band('bandMid',36,34,'rgba(255,176,150,.9)',c.mid);
- band('bandLow',60,42,'rgba(52,42,76,.95)',c.low);
+  e.style.cssText=`top:${top}%;height:${Math.round(h*(0.3+0.95*pct/100))}px;background:${rgba};opacity:${(pct/100).toFixed(2)}`};
+ // Band colour follows the score like the gradient does: fixed pink/white
+ // bands made a SKIP 38 sheet glow like a fire-cloud evening under text
+ // saying the colour is muted. Poor evenings get grey cloud, great ones
+ // get the pink canvas.
+ const tint=(grey,hot,a)=>'rgba('+grey.map((v,i)=>
+  Math.round(v+(hot[i]-v)*s)).join(',')+','+a+')';
+ band('bandHigh',10,26,tint([146,148,170],[255,255,255],.85),c.high);
+ band('bandMid',36,34,tint([136,126,148],[255,176,150],.9),c.mid);
+ band('bandLow',60,42,tint([56,56,66],[52,42,76],.95),c.low);
  const sun=$('skySun');
  sun.style.left=(10+80*Math.max(0,Math.min(1,(T.compass_degrees-180)/120)))+'%';
  sun.style.bottom='17%';
@@ -8254,10 +8277,16 @@ function renderSky(){
   if(stops.length>1)strip.style.background='linear-gradient(180deg,'+
    stops.map((x,i)=>x.hex+' '+([0,38,62,84,100][i]??Math.round(i*100/(stops.length-1)))+'%').join(',')+')';
   const cs=$('callskySun');
-  cs.style.left=sun.style.left;cs.style.opacity=sun.style.opacity;cs.style.filter=sun.style.filter;
-  $('callskyBand').style.opacity=(c.high/100*0.55).toFixed(2);
-  $('callskyBandMid').style.opacity=(c.mid/100*0.6).toFixed(2);
-  $('callskyBandLow').style.opacity=(c.low/100*0.85).toFixed(2);
+  cs.style.left=sun.style.left;cs.style.opacity=Math.max(.38,parseFloat(sun.style.opacity)).toFixed(2);cs.style.filter=sun.style.filter;
+  // Thickness follows cover as in the full preview: tonight's 97% high
+  // sheet must look like a sheet on the first screen, not a faint stripe
+  // over a clear gradient under text saying the colour is muted.
+  const csBand=(id,pct,op,maxH,bg)=>{const e=$(id);
+   e.style.opacity=(pct/100*op).toFixed(2);
+   e.style.height=Math.round(3+maxH*pct/100)+'px';e.style.background=bg};
+  csBand('callskyBand',c.high,0.7,30,tint([146,148,170],[255,255,255],.85));
+  csBand('callskyBandMid',c.mid,0.65,24,tint([136,126,148],[255,176,150],.9));
+  csBand('callskyBandLow',c.low,0.9,26,tint([56,56,66],[40,30,64],.95));
   $('callskyLabel').textContent=`Tonight's predicted sky · face ${T.compass_degrees}° ${T.compass}`;
  }
  $('skyCaption').textContent=
@@ -8267,7 +8296,7 @@ function renderSky(){
    :'A flat, grey evening is likely — the preview is honest about it.')
   +(c.low>=50?` Low cloud (${c.low}%) will probably hide the sun itself.`
     :(c.mid>=80&&c.high>=80)?` The near-solid mid/high sheet (mid ${c.mid}% · high ${c.high}%) veils the disc — expect a pale glow, not a sharp sun.`:'')
-  +` Bands show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud.`;
+  +` Band thickness, opacity and colour show forecast high ${c.high}% · mid ${c.mid}% · low ${c.low}% cloud — grey on a poor evening, pink when the canvas will catch light.`;
  renderPalette();
 }
 function renderPalette(){
@@ -8723,15 +8752,15 @@ function renderCallTimeline(t,decision,tz){
  const hm=x=>t.best_window.split('–')[x];
  let h=`<div class="tl-dim l" style="width:${pct(bs)}%"></div>`+
   `<div class="tl-dim r" style="width:${100-pct(be)}%"></div>`+
-  `<div class="tl-band" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
+  `<div class="tl-band${skip?' muted':''}" style="left:${pct(bs)}%;width:${pct(be)-pct(bs)}%"></div>`;
  const labels=skip
   ?[[bs,'Opens',hm(0),'first'],[ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']]
   :[[leave,'Leave',t.leave_by,'first'],[bs,'Opens',hm(0),''],
     [ss,'Sunset',t.sunset,''],[be,'Ends',hm(1),'last']];
  labels.forEach(L=>{h+=`<div class="tl-tick" style="left:${pct(L[0])}%"></div>`+
   `<div class="tl-label ${L[3]}" style="left:${pct(L[0])}%">${L[1]}<b>${L[2]}</b></div>`});
- if(peak!==null)h+=`<div class="tl-peak" style="left:${pct(peak)}%"></div>`+
-  `<div class="tl-peaklabel" style="left:${Math.max(9,Math.min(91,pct(peak)))}%">◆ peak ${t.peak_glow.peak_time}</div>`;
+ if(peak!==null)h+=`<div class="tl-peak${skip?' muted':''}" style="left:${pct(peak)}%"></div>`+
+  `<div class="tl-peaklabel${skip?' muted':''}" style="left:${Math.max(9,Math.min(91,pct(peak)))}%">◆ peak ${t.peak_glow.peak_time}</div>`;
  h+='<div class="tl-now" id="tl-dot"></div>';
  track.innerHTML=h;
  $('calltl').setAttribute('aria-label','Tonight timeline: '+
@@ -8824,7 +8853,9 @@ function applyData(j,stale){
    wb.hidden=!showBest;
    if(showBest){
     wb.innerHTML='★ '+(tm?'Best ahead':'Week’s best')+
-     ' <b>'+fmtDay(bd.date)+' · '+bd.score+'/100</b> — preview it';
+     ' <b>'+fmtDay(bd.date)+' · '+bd.score+'/100</b>'+
+     (bd.leave_by?' · leave '+bd.leave_by:'')+' ›';
+    wb.setAttribute('aria-label','Preview '+(tm?'the best evening ahead':'the week’s best evening')+', '+fmtDay(bd.date)+', scoring '+bd.score+' of 100');
     const bi=(j.week||[]).findIndex(d=>d.date===bd.date);
     wb.onclick=()=>{if(bi>=0)previewDay(bi)};
    }}
@@ -9036,7 +9067,7 @@ function tick(){
 }
 async function hist(){
  let j;
- try{j=await (await fetch('/api/history')).json();}
+ try{j=await (await fetch('/api/history?summary=1')).json();}
  catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';return;}
  if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
   $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
@@ -9547,6 +9578,8 @@ LLMS_TXT = """# Golden Hour Coach
   assessment for any place. Coordinates are used for that one forecast
   only: never stored, never journalled. Round them to ~1 km first.
 - GET /api/history - the agent's own journal and memory (home only).
+  Add ?summary=1 for one light row per evening (date, score,
+  verdict, sunset, saved_by) instead of every full assessment.
 - GET /journal.xml - the same journal as a subscribable Atom feed:
   one entry per evening the agent scored (home place only, no
   coordinates), newest first, stable per-date entry ids.
@@ -9585,7 +9618,8 @@ AGENT_JSON = {
                     "lon": "optional", "tz": "IANA timezone",
                     "label": "display name"}},
         {"path": "/api/history", "method": "GET",
-         "description": "Agent journal and memory (home place only)"},
+         "description": "Agent journal and memory (home place only)",
+         "params": {"summary": "optional 1 for light per-evening rows"}},
         {"path": "/journal.xml", "method": "GET",
          "description": "Atom feed of the agent journal, one entry "
                         "per scored evening (home place only)"},
@@ -10029,6 +10063,17 @@ class H(BaseHTTPRequestHandler):
                 if nxt <= now:
                     nxt += timedelta(days=1)
                 hist = history()
+                # The dashboard only renders five fields per entry;
+                # shipping every full assessment (~48 KB/entry and
+                # growing daily) made first load pay for data no
+                # screen shows. ?summary=1 trims rows to what the
+                # page reads; the bare endpoint stays full for
+                # agents that want the whole journal.
+                if urllib.parse.parse_qs(parsed.query).get(
+                        "summary") == ["1"]:
+                    hist = [{k: r.get(k) for k in
+                             ("date", "score", "verdict", "sunset",
+                              "saved_by")} for r in hist]
                 self._send({"history": hist, "box_files": box_files(),
                             "memory": journal_memory(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
