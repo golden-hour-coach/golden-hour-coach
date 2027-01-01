@@ -9989,8 +9989,10 @@ LLMS_TXT = """# Golden Hour Coach
 - GET /journal.xml - the same journal as a subscribable Atom feed:
   one entry per evening the agent scored (home place only, no
   coordinates), newest first, stable per-date entry ids.
-- GET /briefing.txt - tonight's call in plain text (decision, score,
-  compass, leave-by, spot, phrase). Same visitor params as /api/today.
+- GET /briefing.txt - the current call in plain text (decision, score,
+  compass, leave-by, spot, phrase); after tonight's window ends it
+  rolls to tomorrow's call, header noting tonight's closing score.
+  Same visitor params as /api/today.
 - GET /feed.ics - subscribable calendar of GO golden hours only.
   Accepts the same lat/lon/tz/label params; no coordinates in the feed.
 - GET /share.svg?day=0..6 - 1200x630 share card for a forecast day.
@@ -10033,11 +10035,13 @@ AGENT_JSON = {
          "description": "Atom feed of the agent journal, one entry "
                         "per scored evening (home place only)"},
         {"path": "/briefing.txt", "method": "GET",
-         "description": "Tonight's call in plain text, no JSON to parse"},
+         "description": "Current call in plain text, no JSON to parse; "
+                        "rolls to tomorrow after tonight's window ends"},
         {"path": "/feed.ics", "method": "GET",
          "description": "Calendar feed of GO golden hours only"},
         {"path": "/share.svg", "method": "GET",
-         "description": "1200x630 share card, ?day=0..6"},
+         "description": "1200x630 share card, ?day=0..6; no day = current "
+                        "call (rolls to tomorrow, honours storm veto)"},
         {"path": "/share.png", "method": "GET",
          "description": "Static 1200x630 link-preview card (og:image)"},
         {"path": "/health", "method": "GET",

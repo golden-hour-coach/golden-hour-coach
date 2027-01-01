@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Agent discovery docs tell the truth: `/llms.txt` and
+  `/.well-known/agent.json` still described `/briefing.txt` as
+  "tonight's call" and `/share.svg` as a plain per-day card, after
+  both learned to roll to tomorrow once tonight's window ends (and
+  the card to honour the thunderstorm veto). An agent discovering
+  the service from those files would have expected stale behaviour
+  the service no longer has. Descriptions now match the live
+  behaviour. Verified on the live endpoints after deploy.
 - Dawn patrol rolls with the rest of the page: after tonight's
   window closed it still compared tonight's gone sunset against
   tomorrow's sunrise (e.g. "dawn edges it" at 32 vs 40 while
