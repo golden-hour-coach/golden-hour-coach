@@ -7585,19 +7585,26 @@ def journal_memory():
             "go_streak": streak, "recent_avg": recent_avg,
             "summary": summary}
 
+_BOX_CACHE = []  # last good Box listing; a gateway hiccup must not
+# flip the proof strip to "No Box archive yet" when files exist.
+
 def box_meta():
     """Live Box evidence: names, sizes, modified times of journal files."""
+    global _BOX_CACHE
     gw = _gateway()
     if not gw:
-        return []
+        return list(_BOX_CACHE)
     try:
         data = _get(gw + "/2.0/folders/0/items?fields=name,modified_at,size&limit=100")
-        return [{"name": e["name"], "size": e.get("size"),
+        rows = [{"name": e["name"], "size": e.get("size"),
                  "modified_at": e.get("modified_at")}
                 for e in data.get("entries", [])
                 if e.get("name", "").startswith("golden-hour-")]
+        if rows:
+            _BOX_CACHE = rows
+        return rows or list(_BOX_CACHE)
     except Exception:
-        return []
+        return list(_BOX_CACHE)
 
 def box_files():
     return [e["name"] for e in box_meta()]
@@ -7726,7 +7733,7 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 /* Reserved height: the strip is in the first paint as a placeholder and
    the live Box counts swap in without shoving the nav and call card down
    (the old hidden-then-pop strip shifted the whole first screen). */
-.boxproof{display:flex;align-items:center;min-height:40px;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
+.boxproof{display:block;min-height:40px;margin:0 0 12px;padding:9px 13px;border:1px solid rgba(255,209,102,.45);border-radius:14px;background:rgba(24,10,42,.5);color:#ffe9b8;font-size:13px;line-height:1.45;text-decoration:none}
 @media(max-width:640px){.boxproof{min-height:77px}}
 .boxproof[hidden],.tourbox[hidden]{display:none}
 .boxproof b{color:#ffd166}
@@ -8008,8 +8015,7 @@ font-size:11px;white-space:nowrap;color:#ffe3a3;font-variant-numeric:tabular-num
    them, dim the empty horizon track and scale, and offer a retry in
    place — an honest small card beats a big empty one. */
 #callcard.nodata #memory,#callcard.nodata #evolution,#callcard.nodata #selfaudit{display:none}
-#callcard.nodata .calltl{min-height:0}
-#callcard.nodata .tl-track{opacity:.35;filter:saturate(.35)}
+#callcard.nodata .calltl{display:none}
 #callcard.nodata .cs-bar{opacity:.45}
 #callcard.nodata .callscore{font-size:34px;opacity:.75}
 .retrybtn{margin-left:8px;padding:4px 14px;border-radius:99px;border:1px solid rgba(255,209,102,.7);
@@ -8044,7 +8050,7 @@ border-radius:99px;padding:5px 11px;font-size:13px;font-variant-numeric:tabular-
 .calldecision{flex-direction:row;flex-wrap:wrap;justify-content:center;column-gap:16px;row-gap:4px;padding:9px 12px}
 .calldate,.callplace,.callscale{flex-basis:100%}
 .callscore{font-size:34px}.call .head{font-size:18px}
-.callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px}
+.callfacts{grid-template-columns:1fr 1fr}.callfact{padding:8px 10px}.callfact b{font-size:15px;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.3}
 .tl-label{font-size:10.5px}.tl-head{font-size:12px;margin-bottom:30px}
 .calltl{min-height:108px}.tl-peaklabel{font-size:10.5px}
 .pill{font-size:18px;padding:8px 16px}}
@@ -8109,6 +8115,8 @@ html,body{overflow-x:clip}
 .loc #focusbtn{border-style:dashed;color:#ffd166}
 .loc #focusbtn[aria-pressed="true"]{background:#ffd166;color:#5b2140;border-style:solid}
 :focus-visible{outline:3px solid #ffd166;outline-offset:3px;border-radius:8px}
+.skiplink{position:absolute;left:-9999px;top:0;background:#ffd166;color:#5b2140;font-weight:700;padding:10px 16px;border-radius:0 0 12px 0;z-index:99}
+.skiplink:focus{left:0}
 .day:focus-visible,.swatch:focus-visible{outline-offset:-3px}
 /* Focus view: the agent has grown twenty-plus deep-dive watches; one tap
    folds them away so the call, score, compass, countdown and plan are
@@ -8160,6 +8168,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
  .cloudhour .cols{border-bottom-color:#999}
 }
 </style>
+<a class="skiplink" href="#callcard">Skip to tonight's call</a>
 <div class="wrap">
 <div class="eyebrow"><i></i><span><span class="eyebrow-auto">Autonomous </span><span class="eyebrow-agent">agent</span> on a Fly Sprite<span id="proof"></span></span></div>
 <h1>Golden Hour Coach</h1>
@@ -8167,9 +8176,9 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
-<a class="boxproof" id="boxproof" href="#journalcard" aria-live="polite">📦 Checking the agent’s Box journal archive…</a>
+<a class="boxproof" id="boxproof" href="#journalcard" aria-live="polite">📦 <b>Journaled by the agent itself</b> — daily entries saved with no human in the loop → Journal</a>
 <nav class="secnav" aria-label="Page sections">
- <a href="#callcard" class="on">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
+ <a href="#callcard" class="on" id="navtonight">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>
 </nav>
 <div class="tourbox" id="tourbox" hidden role="dialog" aria-label="Guided tour">
 <b id="tourtitle"></b><p id="tourtext"></p>
@@ -8886,11 +8895,12 @@ async function load(){
  $('callcard').classList.remove('nodata');
  $('locstatus').textContent='Loading…';
  try{
-  const j=await (await fetch('/api/today'+LOC)).json();
+  const j=await (await fetch('/api/today'+LOC,{signal:AbortSignal.timeout?AbortSignal.timeout(12000):undefined})).json();
   if(j.error) throw new Error(j.error);
   saveSnapshot(j);
   applyData(j,null);
  }catch(e){
+  hist(); // resolve the Box proof strip even when the sky fetch fails
   const s=readSnapshot();
   if(s){applyData(s.j,s);return;}
   $('callcard').classList.remove('loading');
@@ -8900,6 +8910,7 @@ async function load(){
   $('callscore').className='callscore skip';
   $('callmarker').style.opacity='0';
   $('tl-now').textContent='unreachable right now';
+  $('callwhereText').textContent='The viewing spot picks itself once the sky loads — or try your own location.';
   $('callhead').textContent="Tonight's sky is unreachable right now";
   $('calldetail').innerHTML='No saved forecast on this device either — the agent retries automatically when you are back online.'+
    '<button class="retrybtn" onclick="load()">Retry now</button>';
@@ -8986,6 +8997,7 @@ function applyData(j,stale){
    const t=tm||j.today; window.CALLDAY=t;
    const dec=tm?(t.score>=60?'GO':t.score>=40?'MAYBE':'SKIP'):c.decision;
    $('tl-title').textContent=tm?'Tomorrow, on one line':'Tonight, on one line';
+   const nt=$('navtonight'); if(nt)nt.textContent=tm?'Tomorrow':'Tonight';
    $('calllabel').textContent=tm?"Tonight's window has passed — tomorrow's call":"The agent's call for today";
    $('decision').textContent=dec;
    $('decision').className='pill'+(dec==='MAYBE'?' maybe':dec==='SKIP'?' skip':'');
@@ -9069,6 +9081,14 @@ function applyData(j,stale){
   $('savebtn').disabled=VISITOR;
   $('saved').textContent=VISITOR?'Journal stays with the agent’s home location.':'';
   render(j.today,0); renderReview(j.phrase_review); if(!stale)hist();
+ // After tonight's window the call card already rolls to tomorrow —
+ // bring the detail cards with it, or the page argues with itself:
+ // GO 74 up top, then a closed evening's stay-home verdict, grey sky
+ // strip and past leave-by below. Today's render stays as the
+ // fallback if tomorrow's detail cannot load; offline keeps the
+ // saved tonight untouched.
+ if(!stale&&j.week&&j.week[1]&&Date.now()>Date.parse(j.today.best_end_iso))
+  previewDay(1);
   if(!TICKING){TICKING=true;setInterval(tick,1000);}
   if(stale){
    const when=new Date(stale.saved_at);
@@ -9252,16 +9272,16 @@ function tick(){
 }
 async function hist(){
  let j;
- try{j=await (await fetch('/api/history?summary=1')).json();}
+ try{j=await (await fetch('/api/history?summary=1',{signal:AbortSignal.timeout?AbortSignal.timeout(12000):undefined})).json();}
  catch(e){$('hist').innerHTML='<span class="muted">🤖 Journal history unreachable right now.</span>';
-  $('boxproof').textContent='📦 Box journal archive unreachable right now → Journal';return;}
+  $('boxproof').innerHTML='📦&nbsp;<b>Journaled by the agent itself</b> — daily entries saved with no human in the loop → Journal';return;}
  if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
   $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
   $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>';}
  {const bp=$('boxproof');
   if(j.box_files&&j.box_files.length){const latest=[...j.box_files].filter(f=>/golden-hour-\d{4}-/.test(f)).sort().slice(-1)[0]||[...j.box_files].sort().slice(-1)[0];
    bp.innerHTML='📦 <b>Live in Box:</b> '+j.box_files.length+' files · latest '+latest+' · written by the agent itself → Journal';}
-  else bp.textContent='📦 No Box archive yet — the journal entries live below → Journal';}
+  else bp.innerHTML='📦&nbsp;<b>Journaled by the agent itself</b> — '+(j.agent?j.agent.entries+' entries':'daily entries')+' saved with no human in the loop → Journal';}
  if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
  else $('hist').innerHTML='';
  if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;

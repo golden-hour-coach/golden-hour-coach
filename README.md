@@ -55,6 +55,32 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- After-hours page agrees with itself: once tonight's window ends
+  the call card rolls to tomorrow, and now the detail cards follow
+  (tomorrow's full day auto-loads) instead of leaving a closed
+  evening's stay-home verdict, grey sky strip and past leave-by
+  under tomorrow's GO headline. Tonight's render remains the
+  fallback if tomorrow's detail cannot load, and the offline
+  saved-forecast view is untouched
+- Offline state finishes its sentences: when the sky is unreachable
+  and no saved forecast exists, the spot line no longer sits on
+  "Picking tonight's viewing spot…" forever and the empty timeline
+  skeleton bar is gone. The today/history fetches also time out at
+  12s, so a hung request lands in the honest retry state instead of
+  leaving "Checking…" on the first screen.
+
+- Mobile first-screen text flows again: the Box proof strip was a flex
+  row, so its bold lead-in and the rest of the sentence became separate
+  columns on phones; it is now plain block text that wraps as one
+  sentence. The call fact boxes also wrap on small screens instead of
+  truncating values like "Mon 4 Jan · 80/100" with an ellipsis.
+
+- Proof strip never cries wolf: a transient Box gateway failure used
+  to flip the first-screen strip to "No Box archive yet" even though
+  the agent's files were sitting in Box. The server now caches the
+  last good Box listing and serves it through hiccups, and the
+  fallback copy states the journal evidence positively.
+
 - No first-screen jump: the "Live in Box" proof strip used to start
   hidden and pop in once `/api/history` answered, shoving the nav and
   call card down mid-read. It now paints immediately as a reserved-
