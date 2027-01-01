@@ -8748,7 +8748,7 @@ function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
  // The ride-wind and storm lines above already carry their summary /
  // headline verbatim; advice() repeats them for API readers, so the
  // page drops the echo instead of saying the same thing twice.
- $('advice').innerHTML=T.advice.filter(a=>
+ $('advice').innerHTML=(T.advice||[]).filter(a=>
   !(rw&&a.includes(rw.summary))&&
   !(st&&st.level!=='clear'&&a.startsWith(st.headline)))
   .map(a=>`<li>${a}</li>`).join('');
@@ -9147,7 +9147,10 @@ function updateCallTimelineNow(){
 async function previewDay(i){
  // Week entries arrive as summaries; the full day loads on first tap
  // and is cached in place, so repeat taps stay instant and offline.
- if(WEEK[i]&&WEEK[i].spot){render(WEEK[i],i);return}
+ // Summaries carry a provisional spot too, so spot alone no longer
+ // proves a full day — advice only exists on the full payload, and
+ // rendering a summary crashed mid-render after tonight's window.
+ if(WEEK[i]&&WEEK[i].advice){render(WEEK[i],i);return}
  try{
   const j=await (await fetch('/api/today'+(LOC?LOC+'&':'?')+'day='+i)).json();
   if(j.error||!j.day)throw new Error(j.error||'no day');

@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- After-hours page no longer crashes mid-render: week summaries
+  gained a provisional spot for the rolled-to-tomorrow call card,
+  but the day-preview cache check treated "has a spot" as "full
+  day loaded", so after tonight's window the page rendered the
+  summary and died on the missing advice list, leaving the detail
+  cards half-updated. The check now keys on a full-payload-only
+  field and the advice render is defensive. Verified in a headless
+  browser (console error before, clean after) and on the live page.
 - Plan timeline stays chronological: every bonus step (first star,
   ISS, moonrise, true night…) was inserted by time, but the
   ride-home step was appended last — so on a dark-sky evening the
