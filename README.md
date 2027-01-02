@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Wrong verb, honest answer: POSTing to a real page (`/briefing.txt`,
+  `/`) or GETting the voice endpoint used to return 404, telling an
+  agent the thing does not exist. Known paths now answer 405 with an
+  `Allow` header naming exactly the verbs that page accepts
+  (`/api/speak` is POST-only, `/api/today` takes GET/HEAD/POST, the
+  rest GET/HEAD); made-up paths stay 404 whatever the verb, and the
+  trailing-slash 308 courtesy covers these cases too.
+
 - Voice errors tell the truth: `/api/speak` used to answer every
   failure — empty text, the 2-second rate cap, a gateway hiccup — with
   "voice connector not authorised yet", even though Deepgram is

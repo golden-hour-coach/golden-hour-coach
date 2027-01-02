@@ -10344,12 +10344,39 @@ class H(BaseHTTPRequestHandler):
                 _active_requests -= 1
             _request_slots.release()
 
-    def _method_not_allowed(self):
-        self.close_connection = True  # a PUT body would poison keep-alive
+    # Every path that exists, so a wrong verb on a real page answers
+    # 405 with the verbs that page actually accepts, while a wrong
+    # verb on a made-up path stays an honest 404.
+    KNOWN_GET = {"/", "/health", "/manifest.webmanifest", "/robots.txt",
+                 "/icon.svg", "/favicon.ico", "/sw.js", "/sitemap.xml",
+                 "/journal.xml", "/llms.txt", "/.well-known/agent.json",
+                 "/api/today", "/briefing.txt", "/feed.ics",
+                 "/share.png", "/share.svg", "/api/history"}
+    KNOWN_POST = {"/api/today", "/api/speak"}
+
+    def _allow_for(self, path):
+        verbs = []
+        if path in self.KNOWN_GET:
+            verbs += ["GET", "HEAD"]
+        if path in self.KNOWN_POST:
+            verbs.append("POST")
+        return ", ".join(verbs)
+
+    def _send_405(self, path):
         self._send({"error": "method not allowed"},
                    status=405,
-                   headers={"Allow": "GET, HEAD, POST",
+                   headers={"Allow": self._allow_for(path),
                             "Cache-Control": "no-store"})
+
+    def _method_not_allowed(self):
+        self.close_connection = True  # a PUT body would poison keep-alive
+        path = urllib.parse.urlparse(self.path).path
+        bare = path.rstrip("/") or "/"
+        if bare in self.KNOWN_GET or bare in self.KNOWN_POST:
+            self._send_405(bare)
+        else:
+            self._send({"error": "not found"}, status=404,
+                       headers={"Cache-Control": "no-store"})
 
     # Unsupported verbs get the same JSON + security headers as every
     # other response, not BaseHTTPRequestHandler's default HTML 501.
@@ -10428,11 +10455,7 @@ class H(BaseHTTPRequestHandler):
         # is a typing habit, not a different resource: send the visitor
         # or agent to the canonical path instead of a dead-end 404.
         # 308 keeps method and query (visitor params included) intact.
-        _known = {"/health", "/manifest.webmanifest", "/robots.txt",
-                  "/icon.svg", "/favicon.ico", "/sw.js", "/sitemap.xml",
-                  "/journal.xml", "/llms.txt", "/.well-known/agent.json",
-                  "/api/today", "/briefing.txt", "/feed.ics",
-                  "/share.png", "/share.svg", "/api/history"}
+        _known = self.KNOWN_GET - {"/"}
         _bare = parsed.path.rstrip("/")
         if parsed.path != _bare and _bare in _known:
             _loc = _bare + (("?" + parsed.query) if parsed.query else "")
@@ -10598,6 +10621,16 @@ class H(BaseHTTPRequestHandler):
                                         public_origin(self.headers)),
                            "text/html; charset=utf-8",
                            headers={"Cache-Control": "no-cache"})
+            elif parsed.path.rstrip("/") == "/api/speak":
+                # The voice endpoint exists but only speaks POST;
+                # saying so beats a 404 that reads as "no such thing".
+                if parsed.path.endswith("/"):
+                    self._send({"redirect": "/api/speak"}, status=308,
+                               headers={"Location": "/api/speak",
+                                        "Cache-Control":
+                                            "public, max-age=86400"})
+                else:
+                    self._send_405("/api/speak")
             else:
                 # A person who mistyped a URL gets the dusk page and a
                 # way back; agents and curl keep the JSON shape.
@@ -10641,7 +10674,19 @@ class H(BaseHTTPRequestHandler):
             # Drain (or close) so an unread body cannot poison the
             # next request on a kept-alive connection.
             self._drain_request_body(include_post=True)
-            self._send({"error": "not found"}, status=404)
+            bare = post_path.rstrip("/") or "/"
+            if post_path.endswith("/") and bare != "/" \
+                    and bare in self.KNOWN_GET:
+                self._send({"redirect": bare}, status=308,
+                           headers={"Location": bare,
+                                    "Cache-Control":
+                                        "public, max-age=86400"})
+            elif bare in self.KNOWN_GET:
+                # A real page, wrong verb: 405 + Allow, not a 404
+                # that tells an agent the briefing does not exist.
+                self._send_405(bare)
+            else:
+                self._send({"error": "not found"}, status=404)
             return
         # The save button sends no body; a declared body is drained
         # (small) or refused (large) BEFORE any forecast or journal
