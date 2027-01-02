@@ -55,6 +55,15 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- A mistyped URL now lands somewhere: unknown paths returned raw
+  JSON (`{"error": "not found"}`) to everyone, so a judge following a
+  stale link hit a dead end. Browsers now get a dusk 404 page in the
+  same visual language as the hero — sun on the horizon rule, one
+  line of copy, and links back to tonight's call, the plain-text
+  briefing and the agent guide — while `/api/` paths and non-HTML
+  clients keep the exact JSON shape agents already parse. Verified
+  locally (HTML 404 for browsers, JSON 404 for curl and `/api/`,
+  home still 200) and screenshotted on mobile, then live.
 - The spoken briefing names its evening: `briefing()` was generated
   for all 7 days but always said "Tonight is a GO…" — previewing
   Sunday (or the after-hours auto-preview of tomorrow) still heard

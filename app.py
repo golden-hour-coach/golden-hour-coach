@@ -10201,6 +10201,36 @@ def journal_atom(origin):
             "<author><name>Golden Hour Coach</name></author>"
             + "".join(entries) + "</feed>")
 
+NOT_FOUND_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Not found — Golden Hour Coach</title>
+<meta name="theme-color" content="#8a2a5b">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;
+padding:24px;color:#fdf3e3;font:17px/1.55 system-ui,sans-serif;
+background:radial-gradient(120% 90% at 50% 108%,#e8703a 0,#8a2a5b 38%,#2a1030 72%,#170a20 100%)}
+main{max-width:34rem;text-align:center}
+.sun{width:74px;height:37px;margin:0 auto;border-radius:74px 74px 0 0;
+background:linear-gradient(#ffd98a,#ff9a4d);box-shadow:0 0 44px #ff9a4d88}
+.rule{height:1px;background:linear-gradient(90deg,transparent,#ffd98a99,transparent);margin-bottom:28px}
+h1{font-family:Georgia,serif;font-size:clamp(30px,7vw,44px);line-height:1.12;margin:0 0 12px}
+p{margin:0 auto 26px;color:#f6ddc4;max-width:28rem}
+nav{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+a{color:#2a1030;background:linear-gradient(#ffd98a,#ffb35c);text-decoration:none;
+font-weight:650;padding:11px 18px;border-radius:999px}
+a.ghost{color:#ffd98a;background:transparent;box-shadow:inset 0 0 0 1px #ffd98a66}
+a:focus-visible{outline:3px solid #fff;outline-offset:3px}
+@media (hover:hover){a:hover{filter:brightness(1.07)}}
+</style>
+<main><div class="sun" aria-hidden="true"></div><div class="rule" aria-hidden="true"></div>
+<h1>This page set without us.</h1>
+<p>Nothing lives at this address — but tonight's sunset call does.
+The agent scores it, points your compass, and says when to leave.</p>
+<nav><a href="/">Tonight's call</a>
+<a class="ghost" href="/briefing.txt">Plain-text briefing</a>
+<a class="ghost" href="/llms.txt">For agents</a></nav></main></html>"""
+
 
 class H(BaseHTTPRequestHandler):
     # A client that dribbles its request line forever would otherwise
@@ -10527,7 +10557,15 @@ class H(BaseHTTPRequestHandler):
                            "text/html; charset=utf-8",
                            headers={"Cache-Control": "no-cache"})
             else:
-                self._send({"error": "not found"}, status=404)
+                # A person who mistyped a URL gets the dusk page and a
+                # way back; agents and curl keep the JSON shape.
+                if (not parsed.path.startswith("/api/")
+                        and "text/html" in self.headers.get("Accept", "")):
+                    self._send(NOT_FOUND_PAGE,
+                               "text/html; charset=utf-8", status=404,
+                               headers={"Cache-Control": "no-store"})
+                else:
+                    self._send({"error": "not found"}, status=404)
         except UpstreamBusy as e:
             self._send({"error": str(e),
                         "retry_after_seconds": e.retry_after},
