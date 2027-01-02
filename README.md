@@ -55,6 +55,12 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Times now name their timezone: the first screen showed sunset,
+  leave-by and the 12:30 self-run with no zone, so a judge in
+  another country could misread every clock on the page. The place
+  line now reads e.g. "Demo location · Europe/London" (visitor
+  presets name their own zone), `/api/history` reports
+  `agent.timezone`, and the nav/journal self-run times carry it too.
 - No silent duplicate parameters: `?lat=10&lat=20` used to score the
   first latitude while the caller believed whichever they meant.
   A repeated parameter on any visitor endpoint (`/api/today`,

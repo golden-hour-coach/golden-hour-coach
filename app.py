@@ -9213,7 +9213,7 @@ function applyData(j,stale){
    $('callscore').innerHTML=t.score+'<small>/100</small>';
    const cm=$('callmarker');cm.style.left=Math.max(0,Math.min(100,t.score))+'%';cm.style.opacity='1';
    $('calldate').textContent=fmtDay(t.date)+' · '+t.verdict;
-   $('callplace').textContent=j.location?j.location.label:'Demo location';
+   $('callplace').textContent=j.location?(j.location.label+(j.location.timezone?' · '+j.location.timezone.replace(/_/g,' '):'')):'Demo location';
    const face=t.compass_degrees+'° '+t.compass;
    const bi2=c.better_day?(j.week||[]).findIndex(d=>d.date===c.better_day.date):-1;
    const facts=(!tm&&dec==='SKIP'&&c.better_day)?
@@ -9495,12 +9495,12 @@ async function hist(){
   $('boxproof').innerHTML='📦&nbsp;<b>Journaled by the agent itself</b> — daily entries saved with no human in the loop → Journal';return;}
  if(j.agent&&j.agent.entries&&j.history.length){const last=j.history[0].date;
   $('proof').innerHTML=' · journaled '+fmtDay(last)+'<em> by itself</em>';
-  $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>';}
+  $('navstatus').innerHTML='\u2713 '+j.agent.entries+' journal entries saved by itself · next self-run <b>'+j.agent.next_run.slice(11,16)+'</b>'+(j.agent.timezone?' '+j.agent.timezone.replace(/_/g,' '):'');}
  {const bp=$('boxproof');
   if(j.box_files&&j.box_files.length){const latest=[...j.box_files].filter(f=>/golden-hour-\d{4}-/.test(f)).sort().slice(-1)[0]||[...j.box_files].sort().slice(-1)[0];
    bp.innerHTML='📦 <b>Live in Box:</b> '+j.box_files.length+' files · latest '+latest+' · written by the agent itself → Journal';}
   else bp.innerHTML='📦&nbsp;<b>Journaled by the agent itself</b> — '+(j.agent?j.agent.entries+' entries':'daily entries')+' saved with no human in the loop → Journal';}
- if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}</span><br>`;
+ if(j.agent) $('hist').innerHTML=`<span class="muted">🤖 Agent status: ${j.agent.entries} journal entries · last saved by ${j.agent.last_saved_by||'—'} · next self-run ${j.agent.next_run.replace('T',' ')}${j.agent.timezone?' '+j.agent.timezone.replace(/_/g,' '):''}</span><br>`;
  else $('hist').innerHTML='';
  if(j.memory&&j.memory.days) $('hist').innerHTML+=`<span class="muted">🧠 Agent memory: ${j.memory.summary}</span><br>`;
  $('hist').innerHTML+=(j.history.length?j.history.map(r=>
@@ -10655,6 +10655,7 @@ class H(BaseHTTPRequestHandler):
                             "box_meta": meta,
                             "memory": journal_memory(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
+                                      "timezone": TZ_NAME,
                                       "last_saved_by": hist[0].get("saved_by") if hist else None,
                                       "entries": total_entries,
                                       "checkpoints": len(rows)}},
