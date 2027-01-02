@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Mobile reading pass: the four-step "how the agent runs itself"
+  strip was a horizontal scroll row on phones with no scroll hint,
+  so three of the four steps sat clipped off-screen looking broken;
+  it is now a 2×2 grid with the whole loop visible at once. The
+  evening advice list also inherited the hero's centred text, which
+  left bullets floating far from their lines — it is left-aligned
+  with a readable measure now.
 - `/api/history` can now return just the newest evenings
   (`?limit=1..14`, combinable with `?summary=1`) instead of always
   shipping the full two-week journal to agents that only need the
