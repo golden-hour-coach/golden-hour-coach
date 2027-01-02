@@ -5626,7 +5626,7 @@ def score_day(w, aqi, di, lat=LAT, tz=TZ, lon=LON):
         "phrase": phrase, "phrase_quiz": phrase_quiz,
     }
 
-def briefing(t):
+def briefing(t, day_index=0):
     """The whole evening in one spoken breath (~25 seconds).
 
     Every module on the page earns its place, but nobody reads twelve
@@ -5640,22 +5640,36 @@ def briefing(t):
     storm = t.get("storm") or {}
     decision = ("SKIP" if storm.get("veto") else
                 "GO" if score >= 60 else "MAYBE" if score >= 40 else "SKIP")
+    # The briefing is generated for every day of the week, and after
+    # tonight's window the page auto-previews tomorrow — so it must
+    # name the evening it actually describes, not always "tonight".
+    if day_index == 0:
+        when, when_low = "Tonight", "tonight"
+        day_poss, next_low = "today's", "tomorrow"
+    elif day_index == 1:
+        when, when_low = "Tomorrow evening", "tomorrow evening"
+        day_poss, next_low = "tomorrow's", "the evening after"
+    else:
+        weekday = datetime.strptime(t["date"], "%Y-%m-%d").strftime("%A")
+        when = when_low = f"{weekday} evening"
+        day_poss, next_low = "that day's", "the evening after"
+    when_poss = when_low + "'s"
     if storm.get("veto"):
-        lead = (f"Tonight is a SKIP, whatever the sky scores — "
+        lead = (f"{when} is a SKIP, whatever the sky scores — "
                 f"thunderstorms are forecast around sunset at "
                 f"{t['sunset']}, and lightning outranks colour.")
     elif score >= 60:
-        lead = (f"Tonight is a GO: {score} out of 100, {t['verdict']}. "
+        lead = (f"{when} is a GO: {score} out of 100, {t['verdict']}. "
                 f"Leave by {t['leave_by']} for {t['spot']['name']}, and "
                 f"face {t['compass_degrees']} degrees {t['compass']} "
                 f"for the {t['sunset']} sunset.")
     elif score >= 40:
-        lead = (f"Tonight is a maybe: {score} out of 100, "
+        lead = (f"{when} is a maybe: {score} out of 100, "
                 f"{t['verdict']}. If you are passing {t['spot']['name']} "
                 f"around {t['sunset']}, face {t['compass_degrees']} "
                 f"degrees {t['compass']} — but do not make a special trip.")
     else:
-        lead = (f"Tonight is a SKIP: {score} out of 100. Save the ride; "
+        lead = (f"{when} is a SKIP: {score} out of 100. Save the ride; "
                 f"a window glance toward {t['compass_degrees']} degrees "
                 f"{t['compass']} at {t['sunset']} is all this sky earns.")
     peak = t.get("peak_glow") or {}
@@ -5684,10 +5698,10 @@ def briefing(t):
         elif (t.get("barometer") or {}).get("trend") == "falling_fast" \
                 and score >= 60:
             risk = (" And the barometer is falling fast — a front is "
-                    "coming, so tonight is the sky to take; tomorrow "
-                    "likely worse.")
+                    f"coming, so {when_low} is the sky to take; "
+                    f"{next_low} likely worse.")
         elif ground.get("state") == "puddles":
-            risk = (" Bonus: today's rain left puddles — shoot the "
+            risk = (f" Bonus: {day_poss} rain left puddles — shoot the "
                     "reflection with your phone just above the water.")
         elif rainbow.get("chance_pct", 0) >= 25:
             risk = (f" And turn around once: a {rainbow['chance_pct']} "
@@ -5697,18 +5711,18 @@ def briefing(t):
         elif (t.get("optical") or {}).get("level") == "promising":
             _op = t["optical"]
             risk = (f" And do not only face the sun: {_op['best_name']} "
-                    f"is promising tonight, about {_op['chance_pct']} "
+                    f"is promising {when_low}, about {_op['chance_pct']} "
                     f"percent.")
         elif (t.get("sun_disc") or {}).get("level") == "promising":
             _sd = t["sun_disc"]
             risk = (f" And watch the last sliver at "
                     f"{_sd['last_sliver']} — a green flash is "
-                    f"possible tonight, about "
+                    f"possible {when_low}, about "
                     f"{_sd['green_flash_chance_pct']} percent.")
         elif (t.get("planets") or {}).get("level") == "promising":
             _pl = t["planets"]
             risk = (f" And stay past the afterglow for "
-                    f"{_pl['best']}, tonight's planet.")
+                    f"{_pl['best']}, {when_poss} planet.")
         elif (t.get("first_stars") or {}).get("level") == "promising":
             _fs = t["first_stars"]["stars"][0]
             risk = (f" And stay for the first star: {_fs['name']} "
@@ -5722,12 +5736,12 @@ def briefing(t):
                     f"{_mr['moonrise_compass']}.")
         elif meteor.get("level") in ("promising", "possible"):
             risk = (" Stay out after the afterglow if you can — "
-                    "meteors are on tonight.")
+                    f"meteors are on {when_low}.")
         elif (t.get("aurora") or {}).get("level") in ("promising", "possible"):
             _au = t["aurora"]
             risk = (f" And after true night, face {_au['look_degrees']} "
                     f"degrees {_au['look_compass']} — aurora is "
-                    f"{_au['level']} tonight.")
+                    f"{_au['level']} {when_low}.")
         elif (t.get("iss") or {}).get("level") in ("promising", "possible"):
             _ip = t["iss"]["pass"]
             risk = (f" And look up at {_ip['peak_at']} — the space "
@@ -5747,7 +5761,7 @@ def briefing(t):
             and (t.get("optical") or {}).get("level") == "promising":
         _op = t["optical"]
         risk = (f" One exception: {_op['best_name']} is promising "
-                f"tonight — a window glance may still pay off.")
+                f"{when_low} — a window glance may still pay off.")
     elif not risk and not storm.get("veto") and score < 40 \
             and (t.get("planets") or {}).get("level") == "promising":
         risk = (f" One exception: after dark, "
@@ -5756,7 +5770,7 @@ def briefing(t):
     elif not risk and not storm.get("veto") and score < 40 \
             and (t.get("barometer") or {}).get("trend") == "rising_fast":
         risk = (" But the barometer is rising fast — clearing air is "
-                "on its way, so tomorrow or dawn is the sky to save "
+                f"on its way, so {next_low} or dawn is the sky to save "
                 "the ride for.")
     phrase = (t.get("phrase") or {}).get("en", "")
     tail = f" Your phrase for the ride: “{phrase}”" if phrase else ""
@@ -6703,11 +6717,11 @@ def assess(lat=LAT, lon=LON, tz_name=TZ_NAME, tz_offset=None, label="Demo locati
     tz = tzinfo_for(tz_name, tz_offset)
     days = [score_day(w, aqi, di, lat, tz, lon) for di in range(len(w["daily"]["sunset"]))]
     today = days[0]
-    for d in days:
+    for di, d in enumerate(days):
         d["advice"] = advice(d)
         d["photo_tips"] = photo_tips(d)
         d["kit"] = kit_list(d)
-        d["briefing"] = briefing(d)
+        d["briefing"] = briefing(d, di)
     upcoming = _upcoming_days(days)
     best = max(upcoming, key=lambda d: d["score"])
     # Complete today's Plan C with what only the week view knows:
@@ -6843,16 +6857,10 @@ def briefing_text(result):
     if best.get("date") and best["date"] != t["date"]:
         lines.append(f"Best this week: {best['date']} at {best['score']}/100")
     if b.get("text"):
+        # briefing() already names the evening it describes
+        # (tonight / tomorrow evening / weekday), so the rolled
+        # call needs no string surgery here.
         text = b["text"]
-        if tonight is not None:
-            # The spoken briefing is written for "tonight"; re-anchor it
-            # to the evening it now describes.
-            text = (text.replace("; tomorrow likely worse",
-                                 "; the evening after likely worse")
-                    .replace("Tonight", "Tomorrow evening")
-                    .replace("tonight's", "tomorrow evening's")
-                    .replace("tonight", "tomorrow evening")
-                    .replace("today's", "that day's"))
         lines += ["", text]
     lines += ["", "Full JSON: /api/today · Guide: /llms.txt"]
     return "\n".join(lines) + "\n"
@@ -8450,7 +8458,7 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="sunpathLabel" style="text-align:center"></div>
 <div class="twilight" id="twilight"></div></div>
 
-<div class="card" id="plancard"><h3>🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
+<div class="card" id="plancard"><h3 id="planTitle">🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
 <div class="contingency" id="briefing" aria-live="polite"></div>
 <button id="briefBtn" onclick="speakBriefing(this)">🔊 Hear the briefing</button>
 <ol class="plan" id="plan"></ol>
@@ -8716,6 +8724,9 @@ function renderPeak(){
   `<div class="muted">Why: ${pg.why}. Interpolated from the hourly layers — a prediction, ± a few minutes.</div>`;
 }
 function render(d,idx){ T=d; if(idx!==undefined)SEL=idx;
+ const pt=$('planTitle'); if(pt)pt.innerHTML=(SEL===0?"🗓️ Tonight's plan":
+  SEL===1?"🗓️ Tomorrow's plan":'🗓️ '+fmtDay(d.date)+' plan')+
+  ' <span class="muted" style="font-size:13px">— the agent\'s call, step by step</span>';
  $('score').innerHTML=T.score+'<small>/100</small>';
  // The ring wears the verdict, like the call-card score: gold only for
  // GO, warm cream for MAYBE, muted lilac for SKIP — a glowing gold ring

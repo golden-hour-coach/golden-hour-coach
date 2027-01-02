@@ -55,6 +55,15 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- The spoken briefing names its evening: `briefing()` was generated
+  for all 7 days but always said "Tonight is a GO…" — previewing
+  Sunday (or the after-hours auto-preview of tomorrow) still heard
+  tonight, and `/briefing.txt` patched it up with string replaces.
+  The briefing now takes the day index and says tonight / tomorrow
+  evening / the weekday evening throughout (lead, risks, puddles,
+  planets, meteors), the text endpoint drops its replace chain, and
+  the plan card heading follows the previewed day. Verified on the
+  local API for days 0/1/2/6 and in a headless browser, then live.
 - After-hours page no longer crashes mid-render: week summaries
   gained a provisional spot for the rolled-to-tomorrow call card,
   but the day-preview cache check treated "has a spot" as "full
