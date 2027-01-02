@@ -10722,11 +10722,27 @@ class H(BaseHTTPRequestHandler):
                        headers={"Cache-Control": "no-store"})
             return
         raw = self.rfile.read(length) if length else b""
+        if post_path == "/api/today" and raw.strip() not in (b"", b"{}"):
+            # POST here means "assess home + save journal" and takes
+            # no body. Silently ignoring a body (e.g. an agent POSTing
+            # {"lat":…,"lon":…}) answered with the home sky while the
+            # caller believed it was theirs — and wrote the journal.
+            # Refuse loudly and point at the GET form instead.
+            self._send({"error": "POST /api/today takes no body; "
+                                 "for another place use GET "
+                                 "/api/today?lat=<lat>&lon=<lon>"
+                                 "&tz=<IANA tz>"},
+                       status=400,
+                       headers={"Cache-Control": "no-store"})
+            return
         if post_path == "/api/speak":
             try:
                 text = json.loads(raw or b"{}").get("text", "")
             except Exception:
-                text = ""
+                self._send({"error": "body must be a JSON object"},
+                           status=400,
+                           headers={"Cache-Control": "no-store"})
+                return
             try:
                 audio, reason = deepgram_speak(text)
             except Exception:

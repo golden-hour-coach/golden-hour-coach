@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- No silent body-swallowing: `POST /api/today` means "assess home +
+  save journal" and takes no body, but a body was silently ignored —
+  an agent POSTing `{"lat":…,"lon":…}` got the home sky back while
+  believing it was theirs, and the journal got written. A non-empty
+  body now gets a 400 pointing at the `GET ?lat=&lon=&tz=` form, and
+  `POST /api/speak` with a malformed body says so instead of
+  "text is required".
 - Fake timezones get a 400, not a 500: visitor `tz` was only
   shape-checked, so `tz=Not/AZone` passed validation, the weather
   upstream rejected it, and the visitor got a 500 blaming the server
