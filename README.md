@@ -55,6 +55,11 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Trailing-slash courtesy: `/briefing.txt/`, `/api/today/` and every
+  other known page with a stray trailing slash used to dead-end in a
+  404; they now 308-redirect to the canonical path, preserving the
+  method and query string, so a judge or agent following a slightly
+  mistyped link still lands on the call. Unknown paths still 404.
 - Mobile reading pass: the four-step "how the agent runs itself"
   strip was a horizontal scroll row on phones with no scroll hint,
   so three of the four steps sat clipped off-screen looking broken;

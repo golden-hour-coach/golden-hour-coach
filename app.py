@@ -10422,6 +10422,22 @@ class H(BaseHTTPRequestHandler):
 
     def _get_impl(self):
         parsed = urllib.parse.urlparse(self.path)
+        # A trailing slash on a known page (/briefing.txt/, /api/today/)
+        # is a typing habit, not a different resource: send the visitor
+        # or agent to the canonical path instead of a dead-end 404.
+        # 308 keeps method and query (visitor params included) intact.
+        _known = {"/health", "/manifest.webmanifest", "/robots.txt",
+                  "/icon.svg", "/favicon.ico", "/sw.js", "/sitemap.xml",
+                  "/journal.xml", "/llms.txt", "/.well-known/agent.json",
+                  "/api/today", "/briefing.txt", "/feed.ics",
+                  "/share.png", "/share.svg", "/api/history"}
+        _bare = parsed.path.rstrip("/")
+        if parsed.path != _bare and _bare in _known:
+            _loc = _bare + (("?" + parsed.query) if parsed.query else "")
+            self._send({"redirect": _loc}, status=308,
+                       headers={"Location": _loc,
+                                "Cache-Control": "public, max-age=86400"})
+            return
         try:
             if parsed.path == "/health":
                 with _lock:
@@ -10609,6 +10625,16 @@ class H(BaseHTTPRequestHandler):
         # a real 404, not a journal write. Journal always records the
         # agent's home location, never a visitor's.
         post_path = urllib.parse.urlparse(self.path).path
+        if post_path.rstrip("/") in ("/api/today", "/api/speak") \
+                and post_path.endswith("/"):
+            # Same trailing-slash courtesy as GET; 308 preserves the
+            # POST method and body on the retry.
+            self._drain_request_body(include_post=True)
+            _loc = post_path.rstrip("/")
+            self._send({"redirect": _loc}, status=308,
+                       headers={"Location": _loc,
+                                "Cache-Control": "public, max-age=86400"})
+            return
         if post_path not in ("/api/today", "/api/speak"):
             # Drain (or close) so an unread body cannot poison the
             # next request on a kept-alive connection.
