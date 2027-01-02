@@ -44,7 +44,7 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — tonight in full, week as summaries; `?day=0..6` for one day in full; add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/briefing.txt` (tonight's GO/MAYBE/SKIP call in plain text for agents, widgets and curl — same visitor params, no coordinates in the body) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/share.png` (static 1200×630 link-preview card) · `/api/history` · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml` · `/journal.xml` (Atom feed of the agent journal)
+Endpoints: `/` dashboard · `/api/today` (GET assess — tonight in full, week as summaries; `?day=0..6` for one day in full; add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/briefing.txt` (tonight's GO/MAYBE/SKIP call in plain text for agents, widgets and curl — same visitor params, no coordinates in the body) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/share.png` (static 1200×630 link-preview card) · `/api/history` (`?summary=1` light rows, `?limit=1..14` newest evenings only) · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml` · `/journal.xml` (Atom feed of the agent journal)
 
 ## Box connector
 
@@ -55,6 +55,14 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- `/api/history` can now return just the newest evenings
+  (`?limit=1..14`, combinable with `?summary=1`) instead of always
+  shipping the full two-week journal to agents that only need the
+  latest call; invalid limits get a clear 400. The same pass fixes
+  a latent undercount: `agent.entries` was the length of the
+  14-evening window, so it would have frozen at 14 forever — it now
+  counts every distinct journal date, and a `returned` field says
+  how many evenings this response actually carries.
 - The page now declares its canonical home: the head had Open
   Graph/Twitter cards but no `rel="canonical"`, and the JSON-LD
   `WebApplication` block named no URL or source. Added the canonical

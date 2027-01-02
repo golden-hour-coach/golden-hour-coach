@@ -10006,7 +10006,9 @@ LLMS_TXT = """# Golden Hour Coach
   only: never stored, never journalled. Round them to ~1 km first.
 - GET /api/history - the agent's own journal and memory (home only).
   Add ?summary=1 for one light row per evening (date, score,
-  verdict, sunset, saved_by) instead of every full assessment.
+  verdict, sunset, saved_by) instead of every full assessment, and
+  ?limit=1..14 to return only the newest evenings; agent.entries
+  still reports the full journal total.
 - GET /journal.xml - the same journal as a subscribable Atom feed:
   one entry per evening the agent scored (home place only, no
   coordinates), newest first, stable per-date entry ids.
@@ -10051,7 +10053,8 @@ AGENT_JSON = {
                     "label": "display name"}},
         {"path": "/api/history", "method": "GET",
          "description": "Agent journal and memory (home place only)",
-         "params": {"summary": "optional 1 for light per-evening rows"}},
+         "params": {"summary": "optional 1 for light per-evening rows",
+                    "limit": "optional 1..14 newest evenings to return"}},
         {"path": "/journal.xml", "method": "GET",
          "description": "Atom feed of the agent journal, one entry "
                         "per scored evening (home place only)"},
@@ -10530,27 +10533,42 @@ class H(BaseHTTPRequestHandler):
                 nxt = now.replace(hour=12, minute=30, second=0, microsecond=0)
                 if nxt <= now:
                     nxt += timedelta(days=1)
+                query = urllib.parse.parse_qs(parsed.query)
+                limit = None
+                if "limit" in query:
+                    try:
+                        limit = int(query["limit"][0])
+                    except ValueError:
+                        raise ValueError("limit must be a number")
+                    if not 1 <= limit <= 14:
+                        raise ValueError("limit out of range")
                 hist = history()
+                rows = _journal_rows()
+                total_entries = len({r["date"] for r in rows
+                                     if isinstance(r.get("date"), str)})
+                shown = hist[:limit] if limit else hist
                 # The dashboard only renders five fields per entry;
                 # shipping every full assessment (~48 KB/entry and
                 # growing daily) made first load pay for data no
                 # screen shows. ?summary=1 trims rows to what the
                 # page reads; the bare endpoint stays full for
-                # agents that want the whole journal.
-                if urllib.parse.parse_qs(parsed.query).get(
-                        "summary") == ["1"]:
-                    hist = [{k: r.get(k) for k in
-                             ("date", "score", "verdict", "sunset",
-                              "saved_by")} for r in hist]
+                # agents that want the whole journal. ?limit=N
+                # returns only the newest N evenings without
+                # shrinking the reported journal total.
+                if query.get("summary") == ["1"]:
+                    shown = [{k: r.get(k) for k in
+                              ("date", "score", "verdict", "sunset",
+                               "saved_by")} for r in shown]
                 meta = box_meta()
-                self._send({"history": hist,
+                self._send({"history": shown,
+                            "returned": len(shown),
                             "box_files": [e["name"] for e in meta],
                             "box_meta": meta,
                             "memory": journal_memory(),
                             "agent": {"next_run": nxt.isoformat(timespec="minutes"),
                                       "last_saved_by": hist[0].get("saved_by") if hist else None,
-                                      "entries": len(hist),
-                                      "checkpoints": len(_journal_rows())}},
+                                      "entries": total_entries,
+                                      "checkpoints": len(rows)}},
                            headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/":
                 # no-cache + ETag: repeat visits revalidate cheaply
