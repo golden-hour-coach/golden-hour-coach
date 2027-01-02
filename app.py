@@ -7918,6 +7918,8 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 @media(max-width:640px){.boxproof{min-height:77px}}
 .boxproof[hidden],.tourbox[hidden]{display:none}
 .boxproof b{color:#ffd166}
+.noscript-note{display:block;margin:0 0 12px;padding:11px 14px;border:1px solid rgba(255,209,102,.55);border-radius:14px;background:rgba(24,10,42,.55);color:#ffe9b8;font-size:14px;line-height:1.55}
+.noscript-note b{color:#ffd166}.noscript-note a{color:#ffd166;font-weight:650}
 .loop{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 0 20px}
 .loop div{background:rgba(12,5,24,.42);border:1px solid rgba(255,255,255,.26);border-radius:16px;padding:11px 13px;font-size:13px;line-height:1.45}
 .loop b{display:block;font-size:14px;color:#ffd166;margin-bottom:2px}
@@ -8357,6 +8359,7 @@ body.focus #meteor,body.focus #aurora,body.focus #iss,body.focus #firststars{dis
 <p class="sub">An agent that runs itself: every day it scores tonight's sunset, tells you
 whether it's worth going out, which way to face and when to leave — then writes the evening
 into its journal. No human in the loop.</p>
+<noscript><div class="noscript-note"><b>JavaScript is off, so the live dashboard can't paint itself</b> — but the agent is still running. Tonight's call in plain text: <a href="/briefing.txt">/briefing.txt</a> · machine-readable: <a href="/api/today">/api/today</a> · its journal: <a href="/journal.xml">/journal.xml</a> · guide for other agents: <a href="/llms.txt">/llms.txt</a>. Enable JavaScript for the full score, compass, sky preview and evening plan.</div></noscript>
 <a class="boxproof" id="boxproof" href="#journalcard" aria-live="polite">📦 <b>Journaled by the agent itself</b> — daily entries saved with no human in the loop → Journal</a>
 <nav class="secnav" aria-label="Page sections">
  <a href="#callcard" class="on" id="navtonight">Tonight</a><a href="#skycard">Sky</a><a href="#plancard">Plan</a><a href="#weekcard">Week</a><a href="#phrasecard">F1<span class="navlong"> phrase</span></a><a href="#journalcard">Journal</a><button class="tourbtn" id="tourbtn" onclick="startTour()">▶ <span class="navlong">30-second </span>tour</button><span class="navstatus" id="navstatus">self-runs daily <b>12:30</b> · rechecks before sunset</span>

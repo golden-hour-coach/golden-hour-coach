@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- No-JavaScript visitors no longer hit a wall of placeholders: the
+  dashboard paints itself with JS, so with scripts off (or blocked)
+  the first screen showed "Reading tonight's sky…" forever. A
+  `<noscript>` note in the hero's visual language now says the agent
+  is still running and links the plain-text briefing, the JSON API,
+  the journal feed and the agent guide — all verified 200. With JS
+  on, the page is unchanged (headless screenshot compared).
 - Heading outline no longer skips a level: the page went `h1`
   straight to eleven card `h3`s with no `h2` anywhere, so screen
   readers and outline tools saw a broken hierarchy. Card titles are
