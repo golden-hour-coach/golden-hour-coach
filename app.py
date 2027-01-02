@@ -7844,7 +7844,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="__ORIGIN__/share.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"WebApplication","name":"Golden Hour Coach","url":"__ORIGIN__/","sameAs":["https://github.com/golden-hour-coach/golden-hour-coach","https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n6276lppa22f"],"description":"A personal agent on a Fly Sprite: scores today's sunset 0-100, points your compass, plans the ride, teaches one F1 English commentary phrase, and journals the evening.","applicationCategory":"WeatherApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"featureList":["Sunset score with transparent breakdown","Exact compass direction to face","Bike-reachable viewing spot and leave-by time","7-day sunset forecast","Daily F1 English commentary phrase","Agent journal"]}
+{"@context":"https://schema.org","@type":"WebApplication","name":"Golden Hour Coach","url":"__ORIGIN__/","sameAs":["https://github.com/golden-hour-coach/golden-hour-coach","https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n645vti3h22n"],"description":"A personal agent on a Fly Sprite: scores today's sunset 0-100, points your compass, plans the ride, teaches one F1 English commentary phrase, and journals the evening.","applicationCategory":"WeatherApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"featureList":["Sunset score with transparent breakdown","Exact compass direction to face","Bike-reachable viewing spot and leave-by time","7-day sunset forecast","Daily F1 English commentary phrase","Agent journal"]}
 </script>
 <meta name="theme-color" content="#8a2a5b">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -8592,7 +8592,7 @@ sunset with fresh data, and saves the journal to Box — the Sprite never holds 
 <p class="muted" style="background:rgba(24,10,42,.45);border-radius:14px;padding:10px 14px">Data: Open-Meteo layered cloud + air quality · Built for Fly.io Hack-mas ·
 <a href="/briefing.txt">plain-text briefing</a> · <a href="/llms.txt">agent guide</a> ·
 <a href="https://github.com/golden-hour-coach/golden-hour-coach">source</a> ·
-<a href="https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n6276lppa22f">demo video</a></p>
+<a href="https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n645vti3h22n">demo video</a></p>
 </div>
 <script>
 let T=null,WEEK=[],BEST=null,LOC='',VISITOR=false,TICKING=false,SEL=0,DAWN=null,EVOLUTION=null,WEEKPLAN=null,BUDGET=null,AUDIT=null;

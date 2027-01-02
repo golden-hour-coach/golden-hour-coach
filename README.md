@@ -9,8 +9,9 @@ the loop. A poor tonight just means it points you at the better
 evening this week.
 
 **Live demo:** https://golden-hour-coach-cariu.sprites.app/
-**Demo video:** `golden-hour-coach-demo-v2.mp4` in this repo (real
-screen recording of the live Sprite, English narration + captions).
+**Demo video:** `golden-hour-coach-demo-v3.mp4` in this repo (real
+screen recording, English narration + captions) — also on Bluesky:
+https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n645vti3h22n
 
 ![Golden Hour Coach desktop](docs/desktop.png)
 ![Golden Hour Coach mobile](docs/mobile.png)
@@ -513,8 +514,8 @@ human-readable `golden-hour-latest.txt` briefing, and
 `/api/history` returns live Box file metadata (`box_meta`) and the
 checkpoint count; the first screen shows a live "In Box" proof strip
 so the connector depth is visible in 30 seconds, not buried at the
-page bottom. An 81-second demo video
-(`golden-hour-coach-demo-v2.mp4`) walks the call, compass, 7-day plan
+page bottom. A 47-second demo video
+(`golden-hour-coach-demo-v3.mp4`) walks the call, compass, 7-day plan
 and Box journal.
 
 </details>
