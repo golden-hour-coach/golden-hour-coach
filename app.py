@@ -7584,25 +7584,27 @@ def _gateway(provider="box"):
         return ""
 
 # ---- Deepgram voice via Sprites connector (key never on the Sprite) ----
-# Ready for authorisation: once a Deepgram connector is granted to this
-# Sprite in the Fly dashboard, /api/speak voices the F1 phrase and the
-# briefing with Aura-2. Until then it returns 503 and the page falls
-# back to the browser's own speechSynthesis, so nothing breaks.
+# /api/speak voices the F1 phrase and the briefing with Aura-2 through
+# the connector gateway. If the connector is ever unavailable the page
+# falls back to the browser's own speechSynthesis, so nothing breaks.
+# Returns (audio, reason): reason names why there is no audio, so a
+# rate-limited or empty request is never misreported as "not
+# authorised" to an agent reading the error.
 _speak_lock = threading.Lock()
 _speak_last = [0.0]
 def deepgram_speak(text):
-    gw = _gateway("deepgram")
-    if not gw:
-        return None
     # Public endpoint: cap length and rate so it cannot be farmed as a
     # free TTS proxy against the connector's credit.
     text = " ".join(str(text).split())[:600]
     if not text:
-        return None
+        return None, "empty_text"
+    gw = _gateway("deepgram")
+    if not gw:
+        return None, "not_authorised"
     with _speak_lock:
         now = time.time()
         if now - _speak_last[0] < 2:
-            return None
+            return None, "rate_limited"
         _speak_last[0] = now
     body = json.dumps({"text": text}).encode()
     req = urllib.request.Request(
@@ -7610,7 +7612,7 @@ def deepgram_speak(text):
         data=body, method="POST",
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read()
+        return r.read(), None
 
 def _box_upload(gw, name, content):
     import uuid
@@ -9865,8 +9867,8 @@ function renderReview(items){
 }
 let _voiceAudio=null;
 async function speakText(text){
- // Deepgram Aura-2 via the Sprites connector when authorised; the
- // browser voice is the honest fallback until then.
+ // Deepgram Aura-2 via the Sprites connector; the browser voice is
+ // the honest fallback if it is ever unavailable or rate-limited.
  try{
   const r=await fetch('/api/speak',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
   if(r.ok){const url=URL.createObjectURL(await r.blob());
@@ -10672,15 +10674,30 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 text = ""
             try:
-                audio = deepgram_speak(text)
+                audio, reason = deepgram_speak(text)
             except Exception:
-                audio = None
+                audio, reason = None, "voice_unavailable"
             if audio:
                 self._send(audio, "audio/mpeg",
                            headers={"Cache-Control": "private, no-store",
                                     "X-Voice": "deepgram-aura-2"})
+            elif reason == "empty_text":
+                self._send({"error": "text is required"},
+                           status=400,
+                           headers={"Cache-Control": "no-store"})
+            elif reason == "rate_limited":
+                self._send({"error": "voice is rate-limited — "
+                                     "try again in 2 seconds",
+                            "retry_after_seconds": 2},
+                           status=429,
+                           headers={"Retry-After": "2",
+                                    "Cache-Control": "no-store"})
+            elif reason == "not_authorised":
+                self._send({"error": "voice connector not authorised"},
+                           status=503,
+                           headers={"Cache-Control": "no-store"})
             else:
-                self._send({"error": "voice connector not authorised yet"},
+                self._send({"error": "voice unavailable right now"},
                            status=503,
                            headers={"Cache-Control": "no-store"})
             return

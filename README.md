@@ -34,7 +34,7 @@ screen recording of the live Sprite, English narration + captions).
 | Connector | What it does here | Proof on the page |
 |---|---|---|
 | **Box** | The agent's long-term memory: every save writes the evening JSON, a human-readable `golden-hour-latest.txt`, and `golden-hour-journal-index.json` through the Sprites connector gateway. The Sprite never holds the Box token. | Live "In Box" strip on the first screen: file count, latest file, checkpoints, evenings |
-| **Deepgram** | Aura-2 voice for the F1 phrase and the spoken briefing via `POST /api/speak` → connector gateway `/v1/speak`. Code is wired and rate-capped; until the connector is authorised in the Fly dashboard the page honestly falls back to the browser voice. | `X-Voice: deepgram-aura-2` response header once authorised |
+| **Deepgram** | Aura-2 voice for the F1 phrase and the spoken briefing via `POST /api/speak` → connector gateway `/v1/speak`. Authorised and live (verified 2027-01-02: MP3 back with the proof header), length- and rate-capped so it cannot be farmed as a free TTS proxy; the page falls back to the browser voice only if it is unavailable. | `X-Voice: deepgram-aura-2` response header on every spoken reply |
 
 ## Run
 
@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Voice errors tell the truth: `/api/speak` used to answer every
+  failure — empty text, the 2-second rate cap, a gateway hiccup — with
+  "voice connector not authorised yet", even though Deepgram is
+  authorised and live. It now distinguishes them: 400 for missing
+  text, 429 with `Retry-After` when rate-limited, 503 only when the
+  connector is genuinely unavailable, so an agent (or judge) reading
+  the error is never sent chasing a non-existent authorisation step.
 - Trailing-slash courtesy: `/briefing.txt/`, `/api/today/` and every
   other known page with a stray trailing slash used to dead-end in a
   404; they now 308-redirect to the canonical path, preserving the
