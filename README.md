@@ -44,7 +44,7 @@ Stdlib-only Python, no dependencies. Configure your own location via environment
 HOME_LAT=<lat> HOME_LON=<lon> HOME_TZ=<IANA tz> HOME_TZ_OFFSET=<hours> PORT=8080 python3 app.py
 ```
 
-Endpoints: `/` dashboard · `/api/today` (GET assess — tonight in full, week as summaries; `?day=0..6` for one day in full; add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/briefing.txt` (tonight's GO/MAYBE/SKIP call in plain text for agents, widgets and curl — same visitor params, no coordinates in the body) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/share.png` (static 1200×630 link-preview card) · `/api/history` (`?summary=1` light rows, `?limit=1..14` newest evenings only) · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml` · `/journal.xml` (Atom feed of the agent journal)
+Endpoints: `/` dashboard · `/api/today` (GET assess — tonight in full, week as summaries; `?day=0..6` for one day in full; add `?lat=&lon=&tz=&label=` for a visitor's place, POST assess home + save journal) · `/briefing.txt` (tonight's GO/MAYBE/SKIP call in plain text for agents, widgets and curl — `?day=0..6` for one named evening, same visitor params, no coordinates in the body) · `/feed.ics` (subscribable calendar of only GO golden hours, same visitor params; no coordinates in the feed) · `/share.svg` (1200×630 share card for the selected day, `?day=0..6`, same visitor params; no coordinates on the card) · `/share.png` (static 1200×630 link-preview card) · `/api/history` (`?summary=1` light rows, `?limit=1..14` newest evenings only) · `/health` · `/llms.txt` + `/.well-known/agent.json` (agent discovery) · `/sitemap.xml` · `/journal.xml` (Atom feed of the agent journal)
 
 ## Box connector
 
@@ -55,6 +55,12 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- `/briefing.txt?day=` names its evening: the plain-text briefing
+  silently ignored `?day=`, so an agent asking for tomorrow (or
+  `day=99`) got tonight's call back believing it was the day it
+  named. `?day=0..6` now returns that forecast evening's briefing
+  exactly (no after-hours rollover), a bad day is a clear 400, and
+  the footer points at the matching `/api/today?day=N` JSON.
 - No silent body-swallowing: `POST /api/today` means "assess home +
   save journal" and takes no body, but a body was silently ignored —
   an agent POSTing `{"lat":…,"lon":…}` got the home sky back while

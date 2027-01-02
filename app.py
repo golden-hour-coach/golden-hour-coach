@@ -6813,7 +6813,7 @@ def public_result(result):
     return result
 
 
-def briefing_text(result):
+def briefing_text(result, day=None):
     """Tonight's call as plain text: one screen, no JSON to parse.
 
     The dashboard is rich and /api/today is complete, but an agent (or a
@@ -6826,17 +6826,26 @@ def briefing_text(result):
     After tonight's best window ends it rolls to tomorrow's call, like
     the dashboard call card: a plain-text reader landing late must not
     be told to leave by a time already past for an evening already
-    gone. Tonight's closing score stays in the header for honesty."""
+    gone. Tonight's closing score stays in the header for honesty.
+
+    An explicit day=0..6 names that forecast evening exactly — no
+    rollover, even for day 0 after its window — so an agent planning
+    tomorrow reads tomorrow's briefing, not tonight's by mistake."""
     t = result["today"]
     tonight = None
     week = result.get("week") or []
-    try:
-        passed = datetime.now(timezone.utc) > datetime.fromisoformat(
-            t["best_end_iso"])
-    except (KeyError, TypeError, ValueError):
-        passed = False
-    if passed and len(week) > 1:
-        tonight, t = t, week[1]
+    if day is not None:
+        if not 0 <= day < len(week):
+            raise ValueError("day out of range")
+        t = week[day]
+    else:
+        try:
+            passed = datetime.now(timezone.utc) > datetime.fromisoformat(
+                t["best_end_iso"])
+        except (KeyError, TypeError, ValueError):
+            passed = False
+        if passed and len(week) > 1:
+            tonight, t = t, week[1]
     b = t.get("briefing") or {}
     peak = (t.get("peak_glow") or {}).get("peak_time")
     header = (f"Golden Hour Coach — {t['date']} "
@@ -6862,7 +6871,8 @@ def briefing_text(result):
         # call needs no string surgery here.
         text = b["text"]
         lines += ["", text]
-    lines += ["", "Full JSON: /api/today · Guide: /llms.txt"]
+    full = "/api/today" if day is None else f"/api/today?day={day}"
+    lines += ["", f"Full JSON: {full} · Guide: /llms.txt"]
     return "\n".join(lines) + "\n"
 
 def _ics_escape(s):
@@ -10019,6 +10029,7 @@ LLMS_TXT = """# Golden Hour Coach
 - GET /briefing.txt - the current call in plain text (decision, score,
   compass, leave-by, spot, phrase); after tonight's window ends it
   rolls to tomorrow's call, header noting tonight's closing score.
+  Add ?day=0..6 for one named forecast evening exactly (no rollover).
   Same visitor params as /api/today.
 - GET /feed.ics - subscribable calendar of GO golden hours only.
   Accepts the same lat/lon/tz/label params; no coordinates in the feed.
@@ -10064,7 +10075,8 @@ AGENT_JSON = {
                         "per scored evening (home place only)"},
         {"path": "/briefing.txt", "method": "GET",
          "description": "Current call in plain text, no JSON to parse; "
-                        "rolls to tomorrow after tonight's window ends"},
+                        "rolls to tomorrow after tonight's window ends",
+         "params": {"day": "optional 0..6 named evening, no rollover"}},
         {"path": "/feed.ics", "method": "GET",
          "description": "Calendar feed of GO golden hours only"},
         {"path": "/share.svg", "method": "GET",
@@ -10549,9 +10561,19 @@ class H(BaseHTTPRequestHandler):
             elif parsed.path == "/briefing.txt":
                 # Plain-text call for agents/widgets/curl. Same visitor
                 # params as /api/today, same privacy: private, no-store,
-                # and the body carries no coordinates.
-                self._send(briefing_text(assess_from_query(
-                    urllib.parse.parse_qs(parsed.query))),
+                # and the body carries no coordinates. ?day=0..6 names
+                # one forecast evening exactly (no rollover); a bad day
+                # is a 400, never silently tonight's briefing.
+                query = urllib.parse.parse_qs(parsed.query)
+                day = None
+                if "day" in query:
+                    try:
+                        day = int(query["day"][0])
+                    except ValueError:
+                        raise ValueError("day must be a number")
+                    if not 0 <= day <= 6:
+                        raise ValueError("day out of range")
+                self._send(briefing_text(assess_from_query(query), day),
                     "text/plain; charset=utf-8",
                     headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/feed.ics":
