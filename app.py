@@ -7850,7 +7850,7 @@ background:radial-gradient(900px 520px at 50% -120px,rgba(255,183,3,.28),transpa
 /* Dusk instrument panel: a serif display face (no webfont to download),
    solid warm-white type instead of gradient text, and one memorable
    motif — the horizon line the whole page is about. */
-h1,.verdict,.call .head,.card h3,.phrase{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+h1,.verdict,.call .head,.card h2,.phrase{font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
 h1{margin:0;font-size:clamp(36px,6vw,52px);font-weight:700;letter-spacing:-.01em;line-height:1.08;
 color:#fff7e8;text-wrap:balance}
 .eyebrow{display:inline-flex;gap:7px;align-items:center;font-size:13px;font-weight:650;
@@ -7925,7 +7925,7 @@ box-shadow:0 18px 50px rgba(10,2,24,.65),inset 0 1px 0 rgba(255,255,255,.18)}
 .card{background:linear-gradient(165deg,rgba(24,10,42,.62),rgba(24,10,42,.42));backdrop-filter:blur(16px) saturate(1.15);
 border:1px solid rgba(255,255,255,.30);border-radius:24px;padding:22px;margin:16px 0;
 box-shadow:0 14px 44px rgba(20,4,40,.42),inset 0 1px 0 rgba(255,255,255,.28)}
-.card h3{margin:2px 0 14px;font-size:19px}
+.card h2{margin:2px 0 14px;font-size:19px}
 .card.hero{border-color:rgba(255,209,102,.6);box-shadow:0 18px 54px rgba(60,10,40,.45),0 0 0 1px rgba(255,209,102,.25),inset 0 1px 0 rgba(255,255,255,.4)}
 .hero{display:grid;grid-template-columns:190px 1fr 150px;gap:18px;align-items:start}
 /* The advice column runs long; keep the score ring and compass beside it
@@ -8427,7 +8427,7 @@ into its journal. No human in the loop.</p>
   <div class="muted" id="livecompass" aria-live="polite">On a phone, turn until the green marker meets the gold needle.</div></div>
 </div>
 
-<div class="card" id="skycard"><h3>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h3>
+<div class="card" id="skycard"><h2>🎨 Sky preview <span class="muted" style="font-size:13px">— simulated from today's cloud layers, not a photo</span></h2>
 <div class="sky" id="sky" role="img" aria-label="Simulated preview of tonight's sunset sky from forecast cloud layers">
  <div class="band" id="bandHigh"></div><div class="band" id="bandMid"></div>
  <div class="sun-disc" id="skySun"></div><div class="band" id="bandLow"></div>
@@ -8437,7 +8437,7 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="paletteNote" style="margin-top:8px"></div>
 <div class="colourclock" id="colourclock" aria-live="polite"></div></div>
 
-<div class="card"><h3>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h3>
+<div class="card"><h2>📸 Photo coach <span class="muted" style="font-size:13px">— tonight's shot list, from the same forecast</span></h2>
 <div class="rainbow" id="rainbow" aria-live="polite"></div>
 <div class="camera" id="camera" aria-live="polite"></div>
 <div class="camera" id="shadow" aria-live="polite"></div>
@@ -8458,7 +8458,7 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="sunpathLabel" style="text-align:center"></div>
 <div class="twilight" id="twilight"></div></div>
 
-<div class="card" id="plancard"><h3 id="planTitle">🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h3>
+<div class="card" id="plancard"><h2 id="planTitle">🗓️ Tonight's plan <span class="muted" style="font-size:13px">— the agent's call, step by step</span></h2>
 <div class="contingency" id="briefing" aria-live="polite"></div>
 <button id="briefBtn" onclick="speakBriefing(this)">🔊 Hear the briefing</button>
 <ol class="plan" id="plan"></ol>
@@ -8504,7 +8504,7 @@ into its journal. No human in the loop.</p>
 <div class="muted" id="feedStatus" aria-live="polite" style="margin-top:8px"></div>
 <div class="muted" id="shareStatus" aria-live="polite" style="margin-top:8px"></div></div>
 
-<div class="card" id="dawncard" style="display:none"><h3>🌅 Dawn patrol <span class="muted" id="dawnSubtitle" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h3>
+<div class="card" id="dawncard" style="display:none"><h2>🌅 Dawn patrol <span class="muted" id="dawnSubtitle" style="font-size:13px">— tonight's sunset vs tomorrow's sunrise, same formula</span></h2>
 <div class="cityrow"><span class="cityname" id="dawnEveningLabel">🌇 Tonight</span>
 <span class="bar"><i id="dawnTonightBar"></i></span>
 <span class="citymeta" id="dawnTonightMeta"></span></div>
@@ -8516,7 +8516,7 @@ into its journal. No human in the loop.</p>
 
 <div class="grid" id="stats"></div>
 
-<div class="card"><h3>☁️ Why this score</h3><div id="parts"></div>
+<div class="card"><h2>☁️ Why this score</h2><div id="parts"></div>
 <div class="cloudline" id="cloudline" role="img" aria-label="Layered cloud cover each hour around sunset"></div>
 <div class="legend muted">Cloud layers by hour:<i style="background:#ff7b54"></i>low (blocks the sun)<i style="background:#ffd166"></i>mid (catches colour)<i style="background:#fff"></i>high · 🌇 = sunset hour · ⛈️ = thunderstorm hour (safety veto)</div>
 <div class="trigger" id="trigger" aria-live="polite"></div>
@@ -8524,22 +8524,22 @@ into its journal. No human in the loop.</p>
 <div class="whatif"><b>🔀 What would change my mind</b>
 <div class="muted" id="whatifhead" style="margin-top:4px"></div><ul id="whatif"></ul></div></div>
 
-<div class="card" id="weekcard"><h3>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h3><div class="week" id="week"></div></div>
+<div class="card" id="weekcard"><h2>📅 Next 7 days <span class="muted" style="font-size:13px">— tap a day to preview it</span></h2><div class="week" id="week"></div></div>
 
-<div class="card" id="weekplancard" style="display:none"><h3>🗓️ Week planner <span class="muted" style="font-size:13px">— the agent budgets your evenings, not just tonight</span></h3>
+<div class="card" id="weekplancard" style="display:none"><h2>🗓️ Week planner <span class="muted" style="font-size:13px">— the agent budgets your evenings, not just tonight</span></h2>
 <p style="margin:0 0 4px"><b id="weekPlanHeadline"></b></p>
 <div class="muted" id="weekPlanDetail"></div>
 <div id="weekPlanRanked" style="margin-top:10px"></div>
 <p class="muted" id="weekPlanMethod" style="margin:10px 0 0"></p></div>
 
-<div class="card"><h3>🌍 Tonight elsewhere <span class="muted" style="font-size:13px">— the same sky, scored in four cities</span></h3>
+<div class="card"><h2>🌍 Tonight elsewhere <span class="muted" style="font-size:13px">— the same sky, scored in four cities</span></h2>
 <p class="muted" style="margin-top:0">Curious who gets the best sunset tonight? The agent scores
 London, New York, Tokyo and Sydney with the exact same formula and ranks them —
 each city's own local date and sunset time, nothing about you involved.</p>
 <p><button id="scanbtn" onclick="scanCities(this)">🔭 Scan tonight's skies</button></p>
 <div id="cityscan" aria-live="polite"></div></div>
 
-<div class="card" id="phrasecard"><h3>🏎️ F1 phrase for the ride</h3>
+<div class="card" id="phrasecard"><h2>🏎️ F1 phrase for the ride</h2>
 <p class="phrase" id="phrase"></p><p class="muted" id="phrase2"></p>
 <button onclick="speak()">🔊 Hear it</button>
 <div id="quizbox"><p style="margin:16px 0 0"><b>🎓 Quick check</b>
@@ -8553,7 +8553,7 @@ Say the meaning in your head first, then reveal it. Miss today's quiz and
 that phrase resurfaces here tomorrow.</span></p>
 <div id="review"></div></div></div>
 
-<div class="card"><h3>🌅 After sunset — teach the agent</h3>
+<div class="card"><h2>🌅 After sunset — teach the agent</h2>
 <p class="muted">Saw the sky? Rate what you actually got. Ratings stay in your
 browser only; the agent uses them to learn whether its forecast runs
 optimistic or pessimistic for you, and shows a calibrated expectation.</p>
@@ -8565,7 +8565,7 @@ your rating: <b id="rateValue"></b>/100</p>
 <p><button id="rateBtn" onclick="saveRating()">Save my rating</button></p>
 <div class="muted" id="rateFeedback" aria-live="polite"></div></div>
 
-<div class="card" id="journalcard"><h3>📓 Agent journal (Box connector)</h3>
+<div class="card" id="journalcard"><h2>📓 Agent journal (Box connector)</h2>
 <p class="muted">The agent runs itself daily at 12:30, re-checks 60 minutes before
 sunset with fresh data, and saves the journal to Box — the Sprite never holds the Box token.</p>
 <div class="hist" id="hist">…</div>

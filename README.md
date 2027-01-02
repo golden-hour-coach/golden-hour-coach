@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Heading outline no longer skips a level: the page went `h1`
+  straight to eleven card `h3`s with no `h2` anywhere, so screen
+  readers and outline tools saw a broken hierarchy. Card titles are
+  now `h2` (same serif, same size — the CSS selector moved with
+  them), giving a clean h1 → h2 outline. Verified locally in a
+  headless browser (headings h1 + 11×h2, screenshot unchanged),
+  then live.
 - A mistyped URL now lands somewhere: unknown paths returned raw
   JSON (`{"error": "not found"}`) to everyone, so a judge following a
   stale link hit a dead end. Browsers now get a dusk 404 page in the
