@@ -7822,6 +7822,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta property="og:title" content="Golden Hour Coach 🌇">
 <meta property="og:description" content="My personal agent living on a Fly Sprite — sunset score, compass direction, viewing spot, F1 phrase, Box journal via a Sprites connector.">
 <meta property="og:type" content="website">
+<link rel="canonical" href="__ORIGIN__/">
 <meta property="og:url" content="__ORIGIN__/">
 <meta property="og:image" content="__ORIGIN__/share.png">
 <meta property="og:image:type" content="image/png">
@@ -7831,7 +7832,7 @@ PAGE = r"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:image" content="__ORIGIN__/share.png">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"WebApplication","name":"Golden Hour Coach","description":"A personal agent on a Fly Sprite: scores today's sunset 0-100, points your compass, plans the ride, teaches one F1 English commentary phrase, and journals the evening.","applicationCategory":"WeatherApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"featureList":["Sunset score with transparent breakdown","Exact compass direction to face","Bike-reachable viewing spot and leave-by time","7-day sunset forecast","Daily F1 English commentary phrase","Agent journal"]}
+{"@context":"https://schema.org","@type":"WebApplication","name":"Golden Hour Coach","url":"__ORIGIN__/","sameAs":["https://github.com/golden-hour-coach/golden-hour-coach","https://bsky.app/profile/golden-hour-coach.bsky.social/post/3n6276lppa22f"],"description":"A personal agent on a Fly Sprite: scores today's sunset 0-100, points your compass, plans the ride, teaches one F1 English commentary phrase, and journals the evening.","applicationCategory":"WeatherApplication","operatingSystem":"Any","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"featureList":["Sunset score with transparent breakdown","Exact compass direction to face","Bike-reachable viewing spot and leave-by time","7-day sunset forecast","Daily F1 English commentary phrase","Agent journal"]}
 </script>
 <meta name="theme-color" content="#8a2a5b">
 <link rel="manifest" href="/manifest.webmanifest">

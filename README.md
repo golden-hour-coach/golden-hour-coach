@@ -55,6 +55,15 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- The page now declares its canonical home: the head had Open
+  Graph/Twitter cards but no `rel="canonical"`, and the JSON-LD
+  `WebApplication` block named no URL or source. Added the canonical
+  link (built from the same request origin as `og:url`, so it is
+  always absolute) and `url` + `sameAs` (source repo and demo-video
+  post) to the structured data, so search engines, link unfurlers
+  and agent crawlers all resolve one identity for the demo instead
+  of guessing between host variants. Verified locally (canonical and
+  JSON-LD parse, both `sameAs` targets 200), then live.
 - No-JavaScript visitors no longer hit a wall of placeholders: the
   dashboard paints itself with JS, so with scripts off (or blocked)
   the first screen showed "Reading tonight's sky…" forever. A
