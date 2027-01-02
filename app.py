@@ -10099,6 +10099,15 @@ def assess_from_query(query):
     tz_name = query.get("tz", ["UTC"])[0]
     if len(tz_name) > 64 or not _TZ_RE.match(tz_name):
         raise ValueError("invalid timezone")
+    if ZoneInfo is not None:
+        # Shape alone is not enough: "Not/AZone" passes the regex, then
+        # the weather upstream rejects it and the visitor gets a 500
+        # blaming the server for their typo. A real IANA zone or a
+        # clear 400 — checked here, before any upstream call.
+        try:
+            ZoneInfo(tz_name)
+        except Exception:
+            raise ValueError("invalid timezone")
     label = re.sub(r"[^\w \-\.]", "", query.get("label", ["Your location"])[0])[:40] or "Your location"
     return assess(lat, lon, tz_name, label=label)
 

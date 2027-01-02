@@ -55,6 +55,13 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- Fake timezones get a 400, not a 500: visitor `tz` was only
+  shape-checked, so `tz=Not/AZone` passed validation, the weather
+  upstream rejected it, and the visitor got a 500 blaming the server
+  for their typo. The zone is now checked against the real IANA
+  database before any upstream call, so a mistyped timezone is a
+  clear 400 "invalid timezone" on every visitor endpoint
+  (`/api/today`, `/briefing.txt`, `/feed.ics`, `/share.svg`).
 - Wrong verb, honest answer: POSTing to a real page (`/briefing.txt`,
   `/`) or GETting the voice endpoint used to return 404, telling an
   agent the thing does not exist. Known paths now answer 405 with an
