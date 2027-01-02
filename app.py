@@ -10098,6 +10098,21 @@ AGENT_JSON = {
 }
 
 
+def strict_query(raw):
+    """parse_qs, but a repeated parameter is a 400, not a silent coin flip.
+
+    ?lat=10&lat=20 used to score the first latitude while the caller
+    believed whichever they meant — the same silent-swallow class as
+    the ignored ?day= and POST body. Unknown single params (utm_*
+    and friends on shared links) still pass through untouched.
+    """
+    query = urllib.parse.parse_qs(raw)
+    for name, values in query.items():
+        if len(values) > 1:
+            clean = re.sub(r"[^\w-]", "", name)[:32] or "parameter"
+            raise ValueError(f"duplicate parameter: {clean}")
+    return query
+
 def assess_from_query(query):
     """Home assessment by default; ?lat&lon&tz&label for a visitor's place."""
     if "lat" not in query and "lon" not in query:
@@ -10543,7 +10558,7 @@ class H(BaseHTTPRequestHandler):
             elif parsed.path == "/api/today":
                 # Live forecast (and possibly a visitor's coordinates in
                 # the URL): never let a shared cache keep it.
-                query = urllib.parse.parse_qs(parsed.query)
+                query = strict_query(parsed.query)
                 result = assess_from_query(query)
                 if "day" in query:
                     try:
@@ -10564,7 +10579,7 @@ class H(BaseHTTPRequestHandler):
                 # and the body carries no coordinates. ?day=0..6 names
                 # one forecast evening exactly (no rollover); a bad day
                 # is a 400, never silently tonight's briefing.
-                query = urllib.parse.parse_qs(parsed.query)
+                query = strict_query(parsed.query)
                 day = None
                 if "day" in query:
                     try:
@@ -10578,7 +10593,7 @@ class H(BaseHTTPRequestHandler):
                     headers={"Cache-Control": "private, no-store"})
             elif parsed.path == "/feed.ics":
                 self._send(calendar_feed(
-                    assess_from_query(urllib.parse.parse_qs(parsed.query))),
+                    assess_from_query(strict_query(parsed.query))),
                     "text/calendar; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=1800",
                              "Content-Disposition":
@@ -10588,7 +10603,7 @@ class H(BaseHTTPRequestHandler):
                            headers={"Cache-Control":
                                     "public, max-age=86400"})
             elif parsed.path == "/share.svg":
-                query = urllib.parse.parse_qs(parsed.query)
+                query = strict_query(parsed.query)
                 # No day named = the current call (rolls to tomorrow
                 # after tonight's window); explicit day=0..6 is exact.
                 day = None
@@ -10607,7 +10622,7 @@ class H(BaseHTTPRequestHandler):
                 nxt = now.replace(hour=12, minute=30, second=0, microsecond=0)
                 if nxt <= now:
                     nxt += timedelta(days=1)
-                query = urllib.parse.parse_qs(parsed.query)
+                query = strict_query(parsed.query)
                 limit = None
                 if "limit" in query:
                     try:

@@ -55,6 +55,12 @@ Attach a Box connector in the Fly dashboard and grant it access to this Sprite (
 <details>
 <summary>Iteration log (half-hourly rounds during Hack-mas)</summary>
 
+- No silent duplicate parameters: `?lat=10&lat=20` used to score the
+  first latitude while the caller believed whichever they meant.
+  A repeated parameter on any visitor endpoint (`/api/today`,
+  `/briefing.txt`, `/feed.ics`, `/share.svg`, `/api/history`) is now
+  a clear `400 duplicate parameter: lat`; unknown single params on
+  shared links (utm_* etc.) still pass through untouched.
 - `/briefing.txt?day=` names its evening: the plain-text briefing
   silently ignored `?day=`, so an agent asking for tomorrow (or
   `day=99`) got tonight's call back believing it was the day it
